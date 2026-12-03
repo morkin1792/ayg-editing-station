@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.15.0/dist/zip.min.js https://cdn.jsdelivr.net/npm/mediabunny@1.40.1/dist/bundles/mediabunny.min.mjs https://cdn.jsdelivr.net/npm/@mediabunny/aac-encoder@1.40.1/dist/bundles/mediabunny-aac-encoder.min.mjs 'sha256-WhDw0gIe9mccWEidlvnjbBiOqg6nEJORg4bUdyUWM2U='; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob: data:; worker-src 'self' blob:; style-src 'self'">
+<title>Editing Station</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='6' y='14' width='52' height='36' rx='6' fill='%232f6fed'/%3E%3Cpath d='M26 24v16l14-8z' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/station.css">
+<script src="https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.15.0/dist/zip.min.js"
+        integrity="sha384-ct6NkehL0zoftGp8Y8u/FldngvXK93TfIg1BFvv2i4GZG+Ot4hVLl7o4y22Jmllv" crossorigin="anonymous"></script>
+</head>
+<body>
+<header class="bar">
+  <strong id="title">Editing Station</strong>
+  <span id="status" class="status" role="status" aria-live="polite"></span>
+  <span id="problems" class="status error" role="alert" hidden></span>
+  <span class="grow"></span>
+  <button id="exportBtn" class="primary" hidden>Export the return zip</button>
+  <button id="renderBtn" hidden>Render</button>
+  <button id="closeBtn" hidden>Close project</button>
+  <button id="themeBtn" aria-label="Theme" title="Theme">◐</button>
+</header>
+
+<main id="load" class="screen">
+  <section class="card">
+    <h1>Open an editing job</h1>
+    <p>Choose the <code>job_….zip</code> the desktop tool exported. The video and its files stay in this browser.</p>
+    <input id="jobFile" type="file" accept=".zip,application/zip">
+    <p id="loadMsg" class="msg" role="status"></p>
+    <div id="resume" hidden>
+      <p>Last time you were working on <strong id="resumeLabel"></strong>.</p>
+      <button id="resumeBtn" class="primary">Continue</button>
+      <button id="forgetBtn">Forget it</button>
+    </div>
+  </section>
+  <p class="fine" id="originNote" hidden>This page must be served over http(s): opened from disk, the browser blocks its storage.</p>
+</main>
+
+<main id="work" class="screen" hidden>
+  <div class="stage">
+    <section id="previewPane" class="preview">
+      <canvas id="preview" tabindex="0" role="img" aria-label="The video at the playhead (click an item on it to select it; the arrows nudge it)"></canvas>
+      <p id="notDrawn" class="chip floating" hidden></p>
+    </section>
+    <aside id="inspector" class="inspector"><p class="fine">Select a clip on the timeline, or a caption.</p></aside>
+  </div>
+  <section class="transport">
+    <button id="playBtn" aria-label="Play or pause (Space)">▶</button>
+    <span id="clock" class="mono">0:00.00 / 0:00.00</span>
+    <button id="undoBtn" aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)">↶</button>
+    <button id="redoBtn" aria-label="Redo (Ctrl+Shift+Z)" title="Redo (Ctrl+Shift+Z)">↷</button>
+    <span id="soundChip" class="chip"></span>
+    <button id="hearBtn" aria-pressed="false" hidden title="Hear the mix the desktop produced instead of this page's, from the playhead: only while the sound is the exported one">Hear the produced mix</button>
+    <button id="checkMixBtn" title="Render this page's mix again and measure it against the produced one (up to 10 minutes of video)">Check the mix</button>
+    <span id="mixReadout" class="chip" role="status"></span>
+    <span id="pendingChip" class="chip pending" hidden></span>
+    <span id="hookChip" class="chip pending" hidden></span>
+    <span id="renderWhy" class="chip pending" role="status" hidden></span>
+    <span class="grow"></span>
+    <button id="textBtn" title="A new text at the playhead">Text</button>
+    <button id="pictureBtn" title="A new picture from a file, at the playhead">Picture</button>
+    <input id="addPictureFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+    <button id="soundBtn" title="A new sound effect at the playhead: from the kit or from a file">Sound</button>
+    <button id="circleTool" aria-pressed="false" title="Draw a circle: drag a box over what to mark">Circle</button>
+    <button id="arrowTool" aria-pressed="false" title="Draw an arrow: drag a box over what to point at">Arrow</button>
+    <button id="zoomTool" aria-pressed="false" title="Draw a zoom: drag a box over what to zoom toward">Zoom</button>
+    <button id="blurTool" aria-pressed="false" title="Draw a blur: drag a box over what to hide">Blur</button>
+    <button id="stripBtn" aria-pressed="false" title="The whole footage">Footage</button>
+    <button id="helpBtn" aria-label="Keys and mouse (?)">?</button>
+  </section>
+  <section class="tracks">
+    <canvas id="timeline" role="img" aria-label="The timeline (its keys are in the ? list)"></canvas>
+  </section>
+  <section id="strip" class="strip" hidden>
+    <div class="strip-bar">
+      <strong>Footage</strong>
+      <span id="stripInfo" class="fine" role="status"></span>
+      <span class="grow"></span>
+      <button id="addClipBtn" disabled>Add as a clip</button>
+    </div>
+    <canvas id="stripCanvas" role="img" aria-label="The whole footage (drag over it to choose a stretch)"></canvas>
+  </section>
+</main>
+
+<dialog id="renderDlg" aria-labelledby="renderTitle">
+  <h2 id="renderTitle">Render the video</h2>
+  <p class="fine">The video is made in this browser: keep this tab visible until it is done.</p>
+  <p id="renderStage" role="status"></p>
+  <progress id="renderBar" max="1" role="progressbar" aria-valuemin="0" aria-valuemax="1"></progress>
+  <div class="row">
+    <button id="renderGo" class="primary" hidden>Render anyway</button>
+    <button id="renderCancel">Cancel</button>
+  </div>
+</dialog>
+
+<dialog id="help">
+  <h2>Keys</h2>
+  <ul>
+    <li><kbd>Space</kbd> play / pause (a back-and-forth hold plays by seeking the footage at each of its frames:
+      it moves as fast as the browser seeks, so it can look less smooth here than in the video)</li>
+    <li><kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd> back 5 s / pause / forward 5 s</li>
+    <li><kbd>←</kbd> <kbd>→</kbd> one frame; <kbd>Home</kbd> <kbd>End</kbd> start / end</li>
+    <li><kbd>I</kbd> <kbd>O</kbd> mark a range; <kbd>Esc</kbd> puts an armed tool down, else clears the range and the selection</li>
+    <li><kbd>S</kbd> split at the playhead (or at both ends of the range)</li>
+    <li><kbd>Delete</kbd> removes the selected clip, hold or item (or the range)</li>
+    <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> undo, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> redo</li>
+    <li><kbd>?</kbd> this list</li>
+  </ul>
+  <h2>Mouse</h2>
+  <ul>
+    <li>Click a clip or a caption to edit it on the right. Double-click a caption to type its words straight away: a
+      narrator's caption changes only on screen (the voice stays as recorded), words said on camera are fixed in the
+      footage's transcript, and each translated line has its own field.</li>
+    <li>Drag a clip's edge to trim or extend it (it snaps to words and shot changes; hold <kbd>Shift</kbd> to drag freely); drag a clip to move it.</li>
+    <li>Click a text, picture or mark on its track to select it; drag it to move it in time (it snaps to words, shot changes,
+      clips and other items; <kbd>Shift</kbd> drags freely), drag its edge to change how long it shows. <kbd>Alt</kbd>+drag copies a text.</li>
+    <li>Drag the caption block on the picture to move it up or down.</li>
+    <li>Click a text, picture or mark on the picture to select it; drag it to move it (it snaps to the margins, the middle
+      and the captions' top; <kbd>Shift</kbd> drags freely); drag a corner to resize it; the round handle above a text turns it.
+      Arrows nudge the selection (<kbd>Shift</kbd>: 10 px); <kbd>Esc</kbd> deselects.</li>
+    <li>"Text" adds a text at the playhead; a double-click on an empty spot of the picture adds one there. Type its words
+      on the right (<code>*stars*</code> mark the key words, a leading 📍 marks a place) and press "Set the words".</li>
+    <li>"Circle", "Arrow" and "Zoom" arm a tool: drag a box over the picture and the mark is drawn there at the playhead
+      (it is drawn again at Produce from its box, no call). Drag a mark's box on the picture to move it, a corner to resize it
+      (the box, not its aspect, is yours). "Find it again at Produce" on a mark the planner found asks Produce to locate it
+      anew (one call); a mark drawn here has nothing to find.</li>
+    <li>"Blur" arms a tool too: drag a box over a private screen and it is blurred for 2 seconds of the footage under the
+      playhead, wherever that footage plays (a later cut or crop keeps it on the same screen). Drag its box to move it,
+      a corner to resize it; its seconds are in the panel. A blur the private-screen check found is switched off in its
+      panel ("Not blurred"): no call is made.</li>
+    <li>"Picture" adds a picture of your own (a PNG, JPEG or WebP file, still, up to 25 MB) at the playhead; "Replace with a file"
+      on a picture or a still cutaway puts yours in its place.</li>
+    <li>Click a music section on its track to edit it on the right: its level, the seconds trimmed from each end,
+      whether the voices ride it (the ride is drawn under it), "Replace with a file" (a WAV, MP3, M4A, OGG or FLAC file,
+      up to 25 MB: its level is set at Produce), "Make it again" (Produce asks for new music, one paid call) and Remove.
+      Drag the end of its played block to trim it (it snaps like an item's edge; <kbd>Shift</kbd> drags freely).</li>
+    <li>Each sound effect is a chip on the sounds track: click it to edit it on the right (its level, its time, "Switch off",
+      the picture it follows), drag it to move it (it snaps like an item's edge; <kbd>Shift</kbd> drags freely). Change a
+      planned one and it is yours: moving a text no longer plans it again. "Sound" adds a kit sound or a file of your own
+      (a WAV, MP3, M4A, OGG or FLAC file) at the playhead. A real-world sound the video asks for is selected from its chip's
+      "Select the picture it follows": it moves like a picture, "Replace with a file" plays yours from its own loudest
+      moment, and "Another sound" asks Produce for a new one (a sound-effect call).</li>
+    <li>A narration line is a block on the narration track, named by its id and drawn as its take's sound (its words show
+      on the captions track): click it to edit its words (a reworded line is spoken again at
+      Produce, a voice call priced there), the dip it makes of the original sound, "Silence this line", "Ask for a new take",
+      or, for a line the desktop dropped, "Restore". Drag a line to move it unless it follows a clip.</li>
+    <li>The original track holds the dips of the original sound (the narration's own and the picture-only clips' are drawn
+      dim and cannot be edited), the music ride track those of the music. Click a dip to edit it (start, end, level,
+      "Remove"); drag it to move it, drag its edges to resize it. Click a track's label for its menu: "Add a dip here" at the
+      playhead, and, on the original track, the original's own levels and the cleaned voices Produce applies (the same
+      Sound settings show with nothing selected). While the sound is the exported one, "Hear the produced mix" plays the
+      desktop's mix from the playhead instead of this page's; press it again to come back.</li>
+    <li>"Pause the footage while it shows" asks Produce to hold the frame while the text shows, at the next break in the
+      speech; unticked, the pause goes now. A narrated video does not pause for texts.</li>
+    <li>Wheel to zoom the timeline, <kbd>Shift</kbd>+wheel to scroll it.</li>
+    <li>"Footage" opens the whole footage: drag over a stretch (it snaps like a clip's edge; <kbd>Shift</kbd> drags freely)
+      and "Add as a clip" plays it after the selected clip, else at the end; or press inside the stretch and drag it onto the clips track to drop it at the gap under the pointer
+      (<kbd>Esc</kbd> cancels). The wheel zooms it, <kbd>Shift</kbd>+wheel scrolls it.</li>
+  </ul>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+
+<script type="importmap">{"imports": {"mediabunny": "https://cdn.jsdelivr.net/npm/mediabunny@1.40.1/dist/bundles/mediabunny.min.mjs"}, "integrity": {"https://cdn.jsdelivr.net/npm/mediabunny@1.40.1/dist/bundles/mediabunny.min.mjs": "sha384-0X/krVPGZRbJ4L5Zc961um2gHwOImuJCn0wxEkaBQ5Goh2Xx/UB5FR+3BUrmgGUQ", "https://cdn.jsdelivr.net/npm/@mediabunny/aac-encoder@1.40.1/dist/bundles/mediabunny-aac-encoder.min.mjs": "sha384-coVoO+QuFNSc6+4gM527uUZwhZ+YM54ZK9xVpWRX06XhlT8uBgdC9CAta7c64GZ0"}}</script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
