@@ -15,24 +15,45 @@ const SPOKEN = 'spoken';          // a caption line showing whatever the cue is 
 const PAUSE_S = 1.0;                     // a silence this long ends a cue
 const CLOSERS = new Set(['"', "'", '`', '´', '’', '”', ')', ']', '}', '»', '」', '』']);
 const ENDERS = new Set(['.', '?', '!', ':', ';', '…', '。', '！', '？']);
+const OPENERS = new Set([...'「『（(［[«“‘¿¡']);
 
 const LANGUAGE_CODES = {chinese: 'zh', english: 'en', japanese: 'ja', portuguese: 'pt', spanish: 'es'};
 const cleanSubtitleText = text => cleanViewerText(text);
 
 // Whether a word ends a sentence, looking through closing quotes and brackets.
+// A "." that is a word of its own ends none: Japanese tokens come that way
+// ("E", ".", "T", "."), and a Japanese sentence ends with "。".
 export function endsSentence(word) {
   const chars = [...String(word || '').trimEnd()];
+  if (chars.join('') === '.') return false;
   while (chars.length && CLOSERS.has(chars[chars.length - 1])) chars.pop();
   return chars.length > 0 && ENDERS.has(chars[chars.length - 1]);
 }
 
+// A token with no letter or digit is no word of its own.
+const isPunctuation = word => !/[\p{L}\p{N}]/u.test(String(word || ''));
+// A punctuation-only token that opens the words after it.
+const opensText = word => (chars => chars.length > 0 && chars.every(ch => OPENERS.has(ch)))([...String(word || '').trim()]);
+// Whether texts[index] continues the word before it across a ".": Japanese
+// tokens split "E.T." and "3.5" at every period.
+const insideDottedWord = (texts, index) =>
+  String(texts[index - 1]).trim() === '.' && /^[A-Za-z0-9]/.test(String(texts[index]));
+
 // [start, end) index ranges of at most `perChunk` words, closed early after
-// a sentence end.
+// a sentence end. A punctuation-only token does not count and stays with the
+// words before it, an opening mark goes with the words it opens, and a word
+// split at its periods stays whole.
 export function chunkWordIndices(texts, perChunk) {
-  const step = Math.max(1, Math.trunc(perChunk)), ranges = [];
-  for (let i = 0; i < texts.length;) {
-    let end = Math.min(i + step, texts.length);
-    for (let j = i; j < end; j++) if (endsSentence(texts[j])) { end = j + 1; break; }
+  const step = Math.max(1, Math.trunc(perChunk)), ranges = [], n = texts.length;
+  for (let i = 0; i < n;) {
+    let end = i;
+    for (let counted = 0; end < n && counted < step;) {
+      counted += !isPunctuation(texts[end]);
+      end++;
+      if (endsSentence(texts[end - 1])) break;
+    }
+    while (end < n && (isPunctuation(texts[end]) && !opensText(texts[end]) || insideDottedWord(texts, end))) end++;
+    while (end - 1 > i && opensText(texts[end - 1])) end--;
     ranges.push([i, end]);
     i = end;
   }
