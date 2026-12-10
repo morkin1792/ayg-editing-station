@@ -13,7 +13,8 @@
 // selection's box and handles are drawn over each preview frame, never into
 // a saved frame.
 import {NUDGE_STEP, dragBox, handlesOf, hitTest, marginSnaps, nudged, snapBox, tiltAt, unturned} from './handles.js';
-import {followWindow, unplaced} from './faces.js';
+import {unplaced} from './faces.js';
+import {viewFrame} from './reframe.js';
 import {clamp, clamp01, clampSize} from './geometry.js';
 import {isHold, round3} from './remap.js';
 import {CLASSIC_NO_TILT, RANGES} from './rules.js';
@@ -54,7 +55,7 @@ export class Preview {
 
   // `app`: {opened, compositor, player, doc, selection() (the resolved
   // one), select, setItem(family, id, fields, label) -> bool,
-  // setBlur(index, fields, label) -> bool, setCrop(start, end, centre) -> bool, drawBlur(box), drawMark(tool, box),
+  // setBlur(index, fields, label) -> bool, setCrop(start, end, centre) -> bool, setClip(index, fields) -> bool, drawBlur(box), drawMark(tool, box),
   // addText([x, y] shares of the frame), edit, say}.
   constructor(canvas, app) {
     this.canvas = canvas;
@@ -275,14 +276,17 @@ export class Preview {
     const {compositor, player} = this.app, sel = this.app.selection(), t = player.time;
     if (!sel || sel.kind !== 'clip') return;
     const [index, seg] = compositor.remap.segmentAt(t), clips = compositor.job.footage.clips;
-    const followed = index === sel.index && !isHold(seg) && compositor.followedAt(seg, compositor.remap.outputToSource(t));
+    if (index !== sel.index || isHold(seg)) return;
+    if (seg.at) return this.dragPoint(event, index, seg);
+    const followed = compositor.followedAt(seg, compositor.remap.outputToSource(t));
     if (!followed) return;
     const {clip, second} = followed;
     event.preventDefault();
     this.canvas.focus();
     const [start, end] = compositor.framer.shotAt(clip, second), [W, H] = [compositor.W, compositor.H];
-    const [x0, , x1] = followWindow(clips[clip].resolution, [W, H], 0.5), window = x1 - x0;
-    const from = compositor.framer.centre(clip, second) ?? 0.5, startX = this.at(event)[0];
+    const [zoom, from] = compositor.framer.view(clip, second, seg);
+    const [[x0, , x1]] = viewFrame(clips[clip].resolution, [W, H], zoom, 0.5, 0.5), window = x1 - x0;
+    const startX = this.at(event)[0];
     let centre = from, moved = false;
     this.follow(event, e => {
       const dx = this.at(e)[0] - startX;
@@ -293,6 +297,33 @@ export class Preview {
     }, e => {
       compositor.dragCrop(null);
       if (e.type === 'pointercancel' || !moved || !this.app.setCrop(start, end, centre)) player.render();
+    });
+  }
+
+  // The footage of a clip with its own point (`seg.at`) dragged: the point
+  // moves with the pointer, both ways where the view leaves room (the
+  // footage goes where the pointer goes), drawn live; set on the clip when
+  // released (a click or a cancelled drag changes nothing).
+  dragPoint(event, index, seg) {
+    const {compositor, player} = this.app, [W, H] = [compositor.W, compositor.H];
+    const view = compositor.viewAt(seg, compositor.remap.outputToSource(player.time));
+    if (!view) return;
+    event.preventDefault();
+    this.canvas.focus();
+    const clip = compositor.clipAt(compositor.remap.outputToSource(player.time));
+    const [[x0, y0, x1, y1], [rx0, ry0, rx1, ry1]] = viewFrame(clip.resolution, [W, H], ...view);
+    const wide = x1 - x0, tall = y1 - y0, from = [(x0 + x1) / 2, (y0 + y1) / 2], start = this.at(event);
+    let at = from, moved = false;
+    this.follow(event, e => {
+      const [x, y] = this.at(e), dx = x - start[0], dy = y - start[1];
+      moved = moved || Math.hypot(dx, dy) >= SNAP_PX * this.perPixel();
+      at = [clamp(from[0] - dx / (W * (rx1 - rx0)) * wide, [wide / 2, 1 - wide / 2]),
+            clamp(from[1] - dy / (H * (ry1 - ry0)) * tall, [tall / 2, 1 - tall / 2])];
+      compositor.dragPoint(seg.id, at);
+      player.render();
+    }, e => {
+      compositor.dragPoint(seg.id, null);
+      if (e.type === 'pointercancel' || !moved || !this.app.setClip(index, {at})) player.render();
     });
   }
 

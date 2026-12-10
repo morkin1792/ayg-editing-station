@@ -16,7 +16,7 @@
 // desktop draws and this page does not draw yet is named on screen
 // (pending.js), never faked here.
 import {burnMs, captionBand, captionBottom, cueAt, hexColour, rowColours, wrapRow} from './captions.js';
-import {followWindow, framing, middleBands, outputFaces} from './faces.js';
+import {framing, middleBands, outputFaces} from './faces.js';
 import {overlayGeometry} from './geometry.js';
 import {asideCards, blurPlan, labelCards, labelFont, labelSize, manualBlurs, seriesWords, stackedTops} from './labels.js';
 import {boxBlur} from './blur.js';
@@ -25,7 +25,7 @@ import {markZoom} from './marks.js';
 import {STILL_FPS, cssColour, fadeAt, fontFamily, fontString, withVignette} from './paint.js';
 import {MARKS, entryAt, placements} from './placements.js';
 import {pushAt, pushPlan, zoomedFaces} from './push.js';
-import {Framer, framedAt} from './reframe.js';
+import {Framer, framedAt, viewFrame} from './reframe.js';
 import {uncoveredPieces} from './mezz.js';
 import {TimeRemap, clipIndex, desktopPieces, desktopPiece, round3, roundHalfEven, same} from './remap.js';
 import {extensionOf, hasAlpha, pixelProblem, usedUploads} from './uploads.js';
@@ -130,6 +130,24 @@ export class Compositor {
   drag(dragged) {
     this.dragged = dragged;
     this.texts = this.textPlans();
+  }
+
+  // The clip `seg` as it is drawn now: placed at the point it is being dragged to, while it is.
+  placedBy(seg) { return this.pointDrag && this.pointDrag.id === seg.id ? {...seg, at: this.pointDrag.at} : seg; }
+
+  // The collection's clip that holds collection second `source`.
+  clipAt(source) { const clips = this.job.footage.clips; return clips[clipIndex(clips, source)]; }
+
+  // The clip `id`'s own point `at` ([x, y] shares of its picture; null: none) drawn from now on while it is dragged.
+  dragPoint(id, at) { this.pointDrag = at ? {id, at} : null; }
+
+  // [zoom, centre x, centre y] of what the clip piece `seg` shows at
+  // collection second `source` (the framer's view), or null when it is
+  // turned a quarter or plainly fitted.
+  viewAt(seg, source) {
+    if (Number(seg.rotate || 0) % 180 === 90) return null;
+    const clips = this.job.footage.clips, clip = clipIndex(clips, source);
+    return this.framer.view(clip, source - clips[clip].offset, this.placedBy(seg));
   }
 
   // Where the clip piece `seg` follows its subject at collection second
@@ -259,11 +277,11 @@ export class Compositor {
     this.style = doc.metadata.style;
     this.remap = new TimeRemap(doc.timeline);
     const clips = this.job.footage.clips, out = [this.W, this.H];
-    this.framer = new Framer(clips, this.data.reframe, this.data.cuts, out, doc.timeline, doc.reframe || []);
+    this.framer = new Framer(clips, this.data.reframe, this.data.cuts, out, doc.timeline, doc.metadata.wide_footage, doc.reframe || []);
     const frameOf = this.frameOf = (seg, t) => {
       const index = clipIndex(clips, t), rotate = Number(seg.rotate || 0);
-      const centre = rotate === 90 || rotate === 270 ? null : this.framer.centre(index, t - clips[index].offset);
-      return framing(clips[index].resolution, out, seg, centre);
+      const view = rotate === 90 || rotate === 270 ? null : this.framer.view(index, t - clips[index].offset, this.placedBy(seg));
+      return framing(clips[index].resolution, out, seg, view);
     };
     const total = this.remap.outputDuration();
     for (let second = 0; second < Math.ceil(total - 1e-9); second++) {
@@ -311,7 +329,7 @@ export class Compositor {
 
   // What the frame lacks to draw this document as the desktop will, which
   // Produce does: the followed shots whose subject the desktop never
-  // located (drawn over their wash meanwhile; `shots`, each [from, to] in
+  // located (drawn as shots with no subject meanwhile; `shots`, each [from, to] in
   // collection seconds), and the reactions on the cut whose translation the
   // job lacks (drawn without one meanwhile; `untranslated`, each {said,
   // start} in output seconds), and, for the final, the desktop's pieces of
@@ -638,10 +656,9 @@ export class Compositor {
 
   // The clip's picture as the desktop frames it, into the footage canvas:
   // a quarter turn turns it first (the mirror flips the turned picture) and
-  // fits it whole; otherwise a clip much wider than the video is cropped to
-  // the window following its subject, one much narrower, or a shot whose
-  // subject cannot be followed, is shown whole over its wash, any other is
-  // fitted; then a half turn and the mirror flip the framed picture. A hold
+  // fits it whole; otherwise it is shown as the framer's view says (at what
+  // zoom, round what point: reframe.js), over its wash where it leaves the
+  // frame empty, or fitted; then a half turn and the mirror flip the framed picture. A hold
   // is framed at its own frame, one window for all of it (a moving hold's
   // swing included). The clip and its framing are the desktop's `piece`
   // (remap.js' desktopPiece), whatever second the proxy has got to.
@@ -663,14 +680,16 @@ export class Compositor {
       if (seg.mirror) ctx.scale(-1, 1);
       ctx.rotate(rotate * Math.PI / 180);
       ctx.translate(-W / 2, -H / 2);
-      const centre = this.framer.centre(index, framedAt(piece, video.currentTime));
-      const washed = this.framer.mode(index) !== 'fit';
-      if (centre !== null) {
-        const [x0, , x1] = followWindow(clip.resolution, [W, H], centre);
-        ctx.drawImage(video, source[0] + x0 * source[2], source[1], (x1 - x0) * source[2], source[3], 0, 0, W, H);
-      } else {
-        if (washed) this.wash(ctx, video, source);
-        this.fit(ctx, video, source, clip.resolution, !washed);
+      const view = this.framer.view(index, framedAt(piece, video.currentTime), this.placedBy(seg));
+      if (view === null) this.fit(ctx, video, source, clip.resolution, true);
+      else {
+        // The part of the picture shown (shares of it) over the part of the frame it covers (the desktop's whole
+        // pixels), on the wash where it leaves the frame empty.
+        const [crop, rect] = viewFrame(clip.resolution, [W, H], ...view);
+        const [x, y, w, h] = [rect[0] * W, rect[1] * H, (rect[2] - rect[0]) * W, (rect[3] - rect[1]) * H].map(Math.round);
+        if (w < W || h < H) this.wash(ctx, video, source);
+        ctx.drawImage(video, source[0] + crop[0] * source[2], source[1] + crop[1] * source[3],
+                      (crop[2] - crop[0]) * source[2], (crop[3] - crop[1]) * source[3], x, y, w, h);
       }
     }
     ctx.restore();

@@ -494,6 +494,19 @@ function cropModel(index, seg) {
   return {at, yours: (state.doc.reframe || []).some(crop => crop.source_start - 1e-3 <= at && at <= crop.source_end + 1e-3)};
 }
 
+// What the clip shows at the playhead (its first frame, when the playhead
+// is elsewhere): {zoom, at: [x, y]}, the framer's view (a fitted clip fills
+// the frame from its middle), and whether it can follow a subject (footage
+// much wider than the video); null when it is turned a quarter (shown whole).
+function viewModel(index, seg) {
+  if (Number(seg.rotate || 0) % 180 === 90) return null;
+  const remap = compositor.remap;
+  const at = remap.segmentAt(player.time)[0] === index ? remap.outputToSource(player.time) : Number(seg.source_start);
+  const [zoom, x, y] = compositor.viewAt(seg, at) || [1, 0.5, 0.5];
+  const clips = compositor.job.footage.clips;
+  return {zoom, at: [x, y], follows: compositor.framer.mode(clips.indexOf(compositor.clipAt(at))) === 'follow'};
+}
+
 // What the inspector shows for the selection: the clip or hold selected,
 // a text, picture or cutaway (when it shows: where it is placed, else where its
 // anchor plays, as the timeline draws it), or the captions (the cue
@@ -505,7 +518,7 @@ function inspectorModel() {
     if (isHold(seg)) return {kind: 'hold', index, seg};
     const teaser = index < teaserCount(state.doc.timeline) && state.doc.metadata.goal.cut_mode === 'viral';
     return {kind: 'clip', index, seg, said: said(seg, timeline.words), endsOnHold: !!(next && next.holds === seg.id),
-            looks: lookChoices(), crop: cropModel(index, seg),
+            looks: lookChoices(), crop: seg.at ? null : cropModel(index, seg), view: viewModel(index, seg),
             hook: teaser ? {kind: hookKind(state.doc), problems: hookWarnings(),
                             title: !!state.doc.overlays.some(o => o.hook)} : null};
   }
@@ -1011,7 +1024,8 @@ function drawBlur(box) {
 // ---- the preview's gestures (preview.js) ---
 const preview = new Preview($('preview'), {
   get opened() { return opened; }, get compositor() { return compositor; }, get player() { return player; },
-  doc: () => state.doc, selection: resolved, select, setItem, setCaptionHeight, addText, drawMark, drawBlur, setBlur, setCrop, edit, say});
+  doc: () => state.doc, selection: resolved, select, setItem, setCaptionHeight, addText, drawMark, drawBlur, setBlur, setCrop,
+  setClip: (index, fields) => edit('Clip moved', doc => edits.setClip(doc, index, fields)), edit, say});
 for (const tool of ['circle', 'arrow', 'zoom', 'blur']) $(tool + 'Tool').onclick = () => opened && preview.arm(tool);
 
 // ---- frames: thumbnails, the sharpest pick ---
@@ -1110,7 +1124,7 @@ $('exportBtn').onclick = async () => {
     const parts = await returnParts(), rendered = state.rendered && await sameRender(state.rendered, state.doc, state.cues) ? state.rendered : null;
     await saveReturn('return_' + state.job.job_id.slice(0, 8) + '.zip', ...parts, rendered);
     say('Return zip saved' + (rendered ? ' with the rendered video' : state.rendered ? '. This video was rendered before your last edit: render again' : '')
-        + '. Import it with Continue › Import from the editing station.');
+        + '. Import it with Continue › Post-production › Import from the editing station.');
   } catch (error) {
     if (error.name !== 'AbortError') say(error.message, true);
   } finally {

@@ -12,6 +12,7 @@ import {clampBoundSpans, insertTime, isBound, moveTime, refreshSummaryWindows, r
 import {endsSentence} from './cues.js';
 import {freshId, takenIds} from './ids.js';
 import {itemNoun, tailEnd} from './snap.js';
+import {ZOOM_MAX} from './reframe.js';
 import {anchorOutputTimes, itemDuration} from './placements.js';
 import {isPlaced} from './textlayout.js';
 import {CAPTION_HEIGHT, HEX, HOOK_KINDS, RANGES, fieldProblem, hasTarget, lookRange, templateOf} from './rules.js';
@@ -748,6 +749,14 @@ export function setClip(doc, index, fields) {
   const rate = 'rate' in fields ? Number(fields.rate) : null;
   if (rate !== null && !(rate >= RANGES.speed[0] && rate <= RANGES.speed[1])) throw new EditError(`A speed is ${RANGES.speed[0]}x to ${RANGES.speed[1]}x.`);
   if ('rotate' in fields && !TURNS.includes(Number(fields.rotate))) throw new EditError('A clip turns by quarter turns.');
+  // A clip's own zoom (0: the whole picture, 1: it fills the frame, more: closer; null: as the video, its point
+  // going with it) and the point it shows round ([x, y] shares of the picture; null: it follows its subject).
+  const zoom = 'zoom' in fields && fields.zoom !== null ? Number(fields.zoom) : null;
+  if (zoom !== null && !(zoom >= 0 && zoom <= ZOOM_MAX)) throw new EditError(`A zoom is 0 to ${ZOOM_MAX * 100}%.`);
+  const point = fields.at ?? null;
+  if (point !== null && !(Array.isArray(point) && point.length === 2 && point.every(v => typeof v === 'number' && v >= 0 && v <= 1)))
+    throw new EditError('A clip is placed inside its picture.');
+  if (point !== null && (zoom ?? ('zoom' in fields ? null : seg.zoom ?? null)) === null) throw new EditError('A clip placed by hand has its own zoom.');
   const [o0, o1] = outRange(doc, index);
   if (rate !== null) {
     setOrDrop(seg, 'rate', rate === 1 ? 0 : rate);
@@ -757,7 +766,15 @@ export function setClip(doc, index, fields) {
   for (const target of [seg, ...ownHolds(doc, index)]) {
     if ('rotate' in fields) setOrDrop(target, 'rotate', Number(fields.rotate));
     if ('mirror' in fields) setOrDrop(target, 'mirror', !!fields.mirror);
+    if ('zoom' in fields) {
+      if (zoom === null) { delete target.zoom; delete target.at; } else target.zoom = round4(zoom);
+    }
+    if ('at' in fields) {
+      if (point === null) delete target.at; else target.at = point.map(round4);
+    }
   }
+  // What was located on the clip's old view is found again at Produce.
+  if ('zoom' in fields || 'at' in fields) forgetMarksIn(doc, seg.source_start, seg.source_end, new TimeRemap(doc.timeline));
   if ('picture_only' in fields) setOrDrop(seg, 'picture_only', !!fields.picture_only);
   refreshSummaryWindows(doc);
   return doc;
@@ -797,7 +814,7 @@ export function holdAfter(doc, index, seconds, freezeAt) {
     freeze_at: round3(Math.min(seg.source_end, Math.max(seg.source_start, freezeAt))),
     duration: seconds, role: 'hold', sharp: true,
     ...(seg.look ? {look: seg.look} : {}), ...(seg.rotate ? {rotate: seg.rotate} : {}),
-    ...(seg.mirror ? {mirror: true} : {})});
+    ...(seg.mirror ? {mirror: true} : {}), ...(seg.zoom != null ? {zoom: seg.zoom} : {}), ...(seg.at ? {at: seg.at} : {})});
   if (!isBound(doc)) insertTime(doc, end, seconds);
   refreshSummaryWindows(doc);
   return doc;
@@ -829,7 +846,7 @@ export function setHold(doc, index, fields) {
 
 // How a clip plays: what two parts must share to be one clip again, as
 // stored (a missing field is not its explicit default: no rate is not rate 1).
-const playing = seg => ['rate', 'rotate', 'mirror', 'picture_only', 'look'].map(key => seg[key] ?? null);
+const playing = seg => ['rate', 'rotate', 'mirror', 'picture_only', 'look', 'zoom', 'at'].map(key => seg[key] ?? null);
 
 export function removeHold(doc, index) {
   const hold = doc.timeline[index];

@@ -1,8 +1,16 @@
-// How footage of another shape than the video is framed, as the desktop
-// frames it: a much wider clip cropped to a window that follows the main
-// subject of each shot (the subject's boxes the desktop located, shipped in
-// `data/reframe.json`), a much narrower one shown whole over its own
-// colours (the wash), any other fitted. The window path is worked out over
+// How footage is framed in the video, as the desktop frames it. One scale
+// says how much of a picture shows (`viewPixels`): zoom 0 is the whole
+// picture, over its own colours (the wash) where it leaves the frame empty;
+// zoom 1 is the picture just covering the whole frame; more is closer. The
+// view has a centre, which may glide. A clip with a zoom of its own (the
+// editor's `seg.zoom`) shows at it, round its own point (`seg.at`) or
+// following its subject. Any other is framed the project's way
+// (`metadata.wide_footage`): a much wider clip always zoomed, 'fill' at
+// zoom 1 round the main subject of each shot (the subject's boxes the
+// desktop located, shipped in `data/reframe.json`) and round its middle
+// where no subject can be followed, 'part' its sides cut a bit, 'smart'
+// following where it can and cutting the sides where it cannot; a much
+// narrower one whole over the wash; any other fitted. The window path is worked out over
 // all of a shot that plays: a cut that plays more of a shot moves its
 // samples, and a sample the desktop never located is named (`missing`):
 // Produce locates it (paid). Pure: no DOM.
@@ -14,11 +22,45 @@ const DEADZONE = 0.05;                   // of the frame width: a smaller move i
 const MAX_SPEED = 0.35;                  // of the frame width per second
 const TOO_WIDE = 2.0;                    // a subject this many windows wide cannot be followed
 const MISMATCH = 1.3;                    // a clip this much wider or narrower than the video is reframed
+const PART_HEIGHT = 0.60;                // of the frame's height: what a wider picture cut at the sides covers
 
 // 'follow' when the clip is much wider than the video, 'wash' when much narrower, 'fit' otherwise.
 export function frameMode([cw, ch], [w, h]) {
   const ratio = (cw / ch) / (w / h);
   return ratio > MISMATCH ? 'follow' : ratio < 1 / MISMATCH ? 'wash' : 'fit';
+}
+
+// A clip's own zoom (`seg.zoom`, the editor's): 0 to this.
+export const ZOOM_MAX = 4;
+const even = value => Math.trunc(value / 2 + 1e-6) * 2;        // down to an even whole number, a float's dust aside
+
+// How a picture of `clip` [w, h] shows in a frame `out` [w, h] at `zoom`:
+// [[kept width, kept height] of the picture in its own pixels, [width,
+// height, left, top] of the frame it covers], whole even pixels as the
+// desktop crops and lays it (its size in the frame to the nearest one).
+export function viewPixels([cw, ch], [w, h], zoom) {
+  const fit = Math.min(w / cw, h / ch), fill = Math.max(w / cw, h / ch);
+  const scale = zoom <= 1 ? fit + zoom * (fill - fit) : fill * zoom;
+  const rw = Math.min(w, Math.trunc(cw * scale / 2 + 0.5) * 2), rh = Math.min(h, Math.trunc(ch * scale / 2 + 0.5) * 2);
+  return [[Math.min(cw, even(w / scale)), Math.min(ch, even(h / scale))], [rw, rh, even((w - rw) / 2), even((h - rh) / 2)]];
+}
+
+// The zoom of a wider picture "cut at the sides a bit": the one at which it
+// covers PART_HEIGHT of the frame's height; 0 when the whole picture already covers that much, or has the frame's shape.
+export function partZoom([cw, ch], [w, h]) {
+  const fit = Math.min(w / cw, h / ch), fill = Math.max(w / cw, h / ch);
+  return fill - fit > 1e-9 ? Math.max(0, (even(PART_HEIGHT * h) / ch - fit) / (fill - fit)) : 0;
+}
+
+// [window, rect] of a picture shown at `zoom` round (cx, cy) (shares of
+// its width and height, kept inside it): the part of the picture shown
+// (x0, y0, x1, y1 shares of it) over the part of the frame it covers (shares of the frame); its corner where ffmpeg's
+// crop puts it on 4:2:0 footage: the nearest pixel (half to even, as its lrint), then down to an even one.
+export function viewFrame(clip, out, zoom, cx, cy) {
+  const [[kw, kh], [rw, rh, left, top]] = viewPixels(clip, out, zoom), [cw, ch] = clip, [w, h] = out;
+  const corner = (c, side, kept) => even(roundHalfEven(Math.min(Math.max(c * side - kept / 2, 0), side - kept)));
+  const x0 = corner(cx, cw, kw) / cw, y0 = corner(cy, ch, kh) / ch;
+  return [[x0, y0, x0 + kw / cw, y0 + kh / ch], [left / w, top / h, (left + rw) / w, (top + rh) / h]];
 }
 
 // Python's f"{t:.1f}": the key the desktop's locate cache names a sample
@@ -80,11 +122,13 @@ export const framedAt = ({seg, clip, local, end}, t) => isHold(seg) ? local
 // One project's framing. `clips`: [{offset, duration, resolution}] of the
 // collection; `boxes`: {clip index: {sample key: box | null}} (the desktop's
 // locates); `cuts`: the shot changes (collection seconds); `out`: the
-// video's [w, h]; `timeline`: what plays; `fixed`: the editor's crops
+// video's [w, h]; `timeline`: what plays; `wide`: how a much wider clip is
+// framed ('fill', 'part' or 'smart') where it has no zoom of its own; `fixed`: the editor's crops
 // [{source_start, source_end, centre}], a shot held at one centre whatever
 // its subject does.
 export class Framer {
-  constructor(clips, boxes, cuts, out, timeline, fixed = []) {
+  constructor(clips, boxes, cuts, out, timeline, wide, fixed = []) {
+    this.wide = wide;
     this.fixed = fixed;
     this.clips = clips;
     this.boxes = boxes;
@@ -116,11 +160,30 @@ export class Framer {
     return bounds.slice(1).map((b, k) => [bounds[k], b]);
   }
 
-  // The follow crop's centre at clip second `t` of clip `clip`, or null where it is fitted or washed.
-  centre(clip, t) {
-    if (this.mode(clip) !== 'follow') return null;
-    const path = this.path(clip, t, t);
-    return path ? at(path, t) : null;
+  // Whether clip `clip` is plainly fitted in segment `seg`: close to the video's shape, no zoom of its own.
+  fitted(clip, seg) { return (seg || {}).zoom == null && this.mode(clip) === 'fit'; }
+
+  // How the stretch [a, b] of clip `clip` (or the frame a === b) is framed in
+  // segment `seg`: [zoom, [[clip second, centre x]], centre y], or null when
+  // it is plainly fitted (as the desktop plans it).
+  plan(clip, a, b, seg) {
+    if (this.fitted(clip, seg)) return null;
+    seg = seg || {};
+    const mode = this.mode(clip), middle = [[a, 0.5]];
+    if (seg.zoom != null) {
+      if (seg.at) return [Number(seg.zoom), [[a, Number(seg.at[0])]], Number(seg.at[1])];
+      return [Number(seg.zoom), (mode === 'follow' ? this.path(clip, a, b) : null) || middle, 0.5];
+    }
+    if (mode === 'wash') return [0, middle, 0.5];
+    const path = this.path(clip, a, b, this.wide !== 'part');
+    if (path !== null || this.wide === 'fill') return [1, path || middle, 0.5];
+    return [partZoom(this.clips[clip].resolution, this.out), middle, 0.5];
+  }
+
+  // [zoom, centre x, centre y] of what clip `clip` shows at clip second `t` in segment `seg`, or null when it is plainly fitted.
+  view(clip, t, seg) {
+    const plan = this.plan(clip, t, t, seg);
+    return plan && [plan[0], at(plan[1], t), plan[2]];
   }
 
   // The shot around clip second t of clip `clip`, in collection seconds:
@@ -130,10 +193,14 @@ export class Framer {
     return [Math.max(offset, ...this.cuts.filter(c => c <= at)), Math.min(offset + duration, ...this.cuts.filter(c => c > at))];
   }
 
-  path(clip, a, b) {
+  // The window path [[clip second, centre]] through the shot stretch that
+  // [a, b] plays in: the editor's crop of the shot, else (with `locate`) the
+  // located subject's; null when the subject cannot be followed in most of it.
+  path(clip, a, b, locate = true) {
     const {offset, duration} = this.clips[clip], mid = offset + (a + b) / 2;
     const override = this.fixed.find(f => f.source_start - 1e-3 <= mid && mid <= f.source_end + 1e-3);
     if (override) return [[a, override.centre]];
+    if (!locate) return null;
     let [lo, hi] = this.played.find(([s, e]) => s - 1e-3 <= mid && mid <= e + 1e-3) || [offset + a, offset + b];
     lo = Math.max(lo, offset, ...this.cuts.filter(c => c <= mid)) - offset;
     hi = Math.min(hi, offset + duration, ...this.cuts.filter(c => c > mid)) - offset;

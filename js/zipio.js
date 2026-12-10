@@ -1,9 +1,9 @@
-// Job zips in, return zips out (formats: editing-job/10, editing-return/3).
+// Job zips in, return zips out (formats: editing-job/13, editing-return/3).
 import {openJobDir, readFile, removeJobDir, writeFile} from './store.js';
 import {sha256Hex, usedUploads} from './uploads.js';
 import {FINAL_FILE} from './render.js';
 
-const JOB_FORMAT = 'editing-job/10', RETURN_FORMAT = 'editing-return/3';
+const JOB_FORMAT = 'editing-job/13', RETURN_FORMAT = 'editing-return/3';
 const zip = globalThis.zip;
 
 const version = format => parseInt(String(format).split('/')[1], 10);

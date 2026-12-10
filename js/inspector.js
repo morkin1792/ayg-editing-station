@@ -23,11 +23,13 @@ const CAPTION_COLOURS = [['top_colour', 'Top line'], ['top_pop', 'Top line, word
 const lookColourId = key => 'look_' + key;
 import {ANIMATIONS, CAPTION_HEIGHT, CAPTION_RANGES, CLASSIC_NO_TILT, ENTRIES, FREEZE_DEFAULT_S, APPROACHES, HOOK_KINDS, RANGES, TEXT_POSITIONS, hasTarget, templatesFor} from './rules.js';
 import {ZOOM_AMPLITUDE} from './marks.js';
+import {ZOOM_MAX} from './reframe.js';
 import {isPlaced} from './textlayout.js';
 import {SOURCING} from './pending.js';
 import {SOUND_EXTENSIONS} from './uploads.js';
 
 const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+const ZOOMS = [0, 50, 100, 150, 200];     // percent, suggested; any number up to ZOOM_MAX can be typed
 const TURNS = [[0, 'Not turned'], [90, 'A quarter turn right'], [180, 'Upside down'], [270, 'A quarter turn left']];
 const esc = text => String(text ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
 const options = (pairs, value) => pairs.map(([v, label]) =>
@@ -110,6 +112,10 @@ export class Inspector {
       clipRate: () => h.setClip(m.index, {rate: Number(value)}),
       clipTurn: () => h.setClip(m.index, {rotate: Number(value)}),
       clipMirror: () => h.setClip(m.index, {mirror: target.checked}),
+      // A clip that cannot follow a subject is placed where it shows now, so it can be dragged at once.
+      clipZoom: () => h.setClip(m.index, m.view.follows || m.seg.at ? {zoom: number / 100} : {zoom: number / 100, at: m.view.at}),
+      // Unticked: the clip stays where it shows now and is moved by dragging; ticked: its subject again.
+      clipFollow: () => h.setClip(m.index, target.checked ? {at: null} : {zoom: m.view.zoom, at: m.view.at}),
       clipPictureOnly: () => h.setClip(m.index, {picture_only: target.checked}),
       clipLook: () => h.setClipLook(m.index, value),
       hookKind: () => h.setHookKind(value),
@@ -210,12 +216,13 @@ export class Inspector {
       addWindowBtn: () => h.addWindow(m.list),
       removeWindowBtn: () => h.removeWindow(m.list, m.item.id),
       giveCropBtn: () => h.clearCrop(m.crop.at),
+      clipZoomOffBtn: () => h.setClip(m.index, {zoom: null}),
     };
     if (actions[target.id]) actions[target.id]();
   }
 }
 
-function clipHtml({seg, said, endsOnHold, looks, crop, hook}) {
+function clipHtml({seg, said, endsOnHold, looks, crop, view, hook}) {
   const rate = Number(seg.rate ?? 1), rates = RATES.includes(rate) ? RATES : [...RATES, rate].sort((a, b) => a - b);
   return `<h3>Clip ${esc(seg.id)}</h3>
     <p class="fine">Footage ${clock(seg.source_start, 1)} to ${clock(seg.source_end, 1)} (${(seg.source_end - seg.source_start).toFixed(1)} s)</p>
@@ -223,6 +230,7 @@ function clipHtml({seg, said, endsOnHold, looks, crop, hook}) {
     <label>Speed <select id="clipRate">${options(rates.map(r => [r, r + 'x']), rate)}</select></label>
     <label>Turn <select id="clipTurn">${options(TURNS, seg.rotate ?? 0)}</select></label>
     <label>Mirror <input id="clipMirror" type="checkbox"${seg.mirror ? ' checked' : ''}></label>
+    ${view ? viewHtml(seg, view) : ''}
     <label>Picture only (its sound lowered, no captions) <input id="clipPictureOnly" type="checkbox"${seg.picture_only ? ' checked' : ''}></label>
     <label>Look ${select('clipLook', looks, seg.look ? seg.look.name : '', `${(seg.look || {}).name} (as exported)`)}</label>
     ${crop ? cropHtml(crop) : ''}
@@ -230,6 +238,22 @@ function clipHtml({seg, said, endsOnHold, looks, crop, hook}) {
       : '<input id="holdSeconds" type="number" min="0.2" max="10" step="0.1" value="1.0" aria-label="Hold seconds"> <button id="holdBtn">Hold its last frame</button>'}</div>
     <div class="row"><button id="extendBtn">Extend to the sentence end</button> <button id="deleteClipBtn">Delete the clip</button></div>
     ${hook ? hookHtml(hook) : ''}`;
+}
+
+// How much of the clip's picture shows and where (`view`: {zoom, at,
+// follows}, what it shows now): its zoom in percent (0: the whole picture,
+// the frame's own colours round it; 100: it fills the frame; more: closer),
+// the video's until one is typed; then, on footage much wider than the
+// video, ticked it follows its subject and unticked it is placed by hand;
+// placed by hand, it is moved by dragging the footage on the preview.
+function viewHtml(seg, view) {
+  const own = seg.zoom != null;
+  return `<label>Zoom <input id="clipZoom" type="number" min="0" max="${ZOOM_MAX * 100}" step="1" value="${Math.round(view.zoom * 100)}" list="clipZooms">%</label>
+    <datalist id="clipZooms">${ZOOMS.map(z => `<option value="${z}">`).join('')}</datalist>
+    <p class="fine">0 shows the whole picture, 100 fills the frame, more is closer.${own ? '' : ' Now as the video.'}</p>
+    ${own && view.follows ? `<label>Follow the subject <input id="clipFollow" type="checkbox"${seg.at ? '' : ' checked'}></label>` : ''}
+    ${own && seg.at ? '<p class="fine">Placed by hand: drag the footage on the preview to move it.</p>' : ''}
+    ${own ? '<div class="row"><button id="clipZoomOffBtn">As the video</button></div>' : ''}`;
 }
 
 // The crop of a followed shot: the editor's (given back with the button) or

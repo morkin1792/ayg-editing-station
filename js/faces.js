@@ -3,7 +3,7 @@
 // mapped through what that second shows, the clip's turn and framing. What
 // the captions, the texts, the blurs and the push-in keep to. The desktop's
 // rules, ported. Pure: no DOM.
-import {frameMode} from './reframe.js';
+import {viewFrame} from './reframe.js';
 
 const MIDDLE = [0.1, 0.9];               // the width a centred block spans
 
@@ -11,12 +11,6 @@ const MIDDLE = [0.1, 0.9];               // the width a centred block spans
 function fitRect([cw, ch], [w, h]) {
   const scale = Math.min(w / cw, h / ch), dw = cw * scale / w, dh = ch * scale / h;
   return [(1 - dw) / 2, (1 - dh) / 2, (1 + dw) / 2, (1 + dh) / 2];
-}
-
-// The part of a wider picture a follow crop centred at `centre` shows, as shares of the picture.
-export function followWindow([cw, ch], [w, h], centre) {
-  const width = (w / h) / (cw / ch), x0 = Math.min(Math.max(centre - width / 2, 0), 1 - width);
-  return [x0, 0, x0 + width, 1];
 }
 
 function turned([x0, y0, x1, y1], rotate) {
@@ -78,11 +72,11 @@ export const middleBands = boxes => boxes.filter(([x0, , x1]) => x0 < MIDDLE[1] 
 export const covers = ([top, bottom], boxes) => middleBands(boxes).some(([y0, y1]) => y0 < bottom && top < y1);
 
 // [window, rect] of a segment of a clip: a quarter-turned clip fitted
-// whole, a followed one cropped round `centre` over the whole frame, any
-// other fitted. `centre` is null where the clip is not followed.
-export function framing(clip, out, seg, centre) {
+// whole; any other shown as `view` says ([zoom, centre x, centre y], the
+// framer's), or fitted when it is null.
+export function framing(clip, out, seg, view) {
   const rotate = Number(seg.rotate || 0);
   if (rotate === 90 || rotate === 270) return [[0, 0, 1, 1], fitRect([clip[1], clip[0]], out)];
-  if (centre != null && frameMode(clip, out) === 'follow') return [followWindow(clip, out, centre), [0, 0, 1, 1]];
-  return [[0, 0, 1, 1], fitRect(clip, out)];
+  if (view == null) return [[0, 0, 1, 1], fitRect(clip, out)];
+  return viewFrame(clip, out, ...view);
 }

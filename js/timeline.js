@@ -727,6 +727,7 @@ export function collect({doc, remap, placements, cues, pending, selection, secti
   remap.segments.forEach((seg, i) => {
     const [start, end] = remap.segmentOutputRange(i), hold = isHold(seg);
     const marks = [seg.rate && `${seg.rate}x`, seg.rotate && `${seg.rotate}°`, seg.mirror && 'mirrored',
+                   seg.zoom != null && `zoom ${Math.round(seg.zoom * 100)}%`,
                    seg.picture_only && 'picture only'].filter(Boolean);
     items.push({track: 'clip', start, end, hold, index: i, seg, selected: i === clip, said: hold ? '' : said(seg, words),
                 pending: (pending.clips.get(seg.id) || []).join(', '),
