@@ -331,6 +331,7 @@ export class Preview {
   // (and the captions selected); cancelled, it stays as it was.
   dragCaption(event) {
     const {compositor, player} = this.app, box = compositor.captionBox(player.time);
+    if (compositor.captionFixed(player.time)) return this.app.select({kind: 'captions'});
     const offset = box.bottom - this.at(event)[1];
     this.follow(event, e => {
       compositor.dragBottom = Math.min(0.98, Math.max(0.1, (this.at(e)[1] + offset) / compositor.H));

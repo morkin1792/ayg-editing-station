@@ -11,7 +11,7 @@
 // height it sits at, clear of the faces.
 
 import {covers} from './faces.js';
-import {round3, roundHalfEven} from './remap.js';
+import {isHold, round3, roundHalfEven} from './remap.js';
 import {ANIMATIONS} from './rules.js';
 
 const LAST_WORD_HOLD_S = 0.4;
@@ -37,15 +37,21 @@ export function fileMs(s) {
 // lines: one for a static cue, one per word for a popped one (the word's
 // window, the last held LAST_WORD_HOLD_S), each from its start up to, not
 // at, its end.
+// `animation` is the look's, or a function giving each cue's own (the
+// footage's speech may have its look: `lookOf`).
 export function cueAt(cues, ms, animation) {
-  if (!ANIMATIONS.includes(animation))
-    throw new Error(`The caption animation ${JSON.stringify(animation)} is not one of ${ANIMATIONS.join(', ')}.`);
+  const known = mode => {
+    if (!ANIMATIONS.includes(mode))
+      throw new Error(`The caption animation ${JSON.stringify(mode)} is not one of ${ANIMATIONS.join(', ')}.`);
+    return mode;
+  };
+  const of = typeof animation === 'function' ? animation : (mode => () => mode)(known(animation));
   for (let i = 0; i < cues.length; i++) {
-    const cue = cues[i];
+    const cue = cues[i], mode = known(of(cue));
     let limit = i + 1 < cues.length ? cues[i + 1].start : null;
     if (cue.until != null) limit = limit === null ? cue.until : Math.min(limit, cue.until);
     if (limit !== null && limit <= cue.start) limit = null;
-    const pops = animation === 'pop' && cue.words && cue.words.length && cue.rows.some(row => row.original);
+    const pops = mode === 'pop' && cue.words && cue.words.length && cue.rows.some(row => row.original);
     const lines = pops
       ? cue.words.map((word, k) => [word.start, k + 1 < cue.words.length ? cue.words[k + 1].start : word.end + LAST_WORD_HOLD_S, k])
       : [[cue.start, cue.end, -1]];
@@ -57,6 +63,50 @@ export function cueAt(cues, ms, animation) {
   }
   return null;
 }
+
+// The look the footage's own speech is drawn in (the desktop's
+// `speech_look`): the caption look with the channel's values for that voice
+// in place of its own. Its alone: `shadow`, a drop shadow in pixels;
+// `bottom_size`, the size of the lines under the top one (null: the top
+// line's); `bars`, the black bands ([top, bottom] shares of the height)
+// that stay over the picture while a scene plays (`sceneSpans`).
+export const speechLook = captions => ({shadow: 0, bottom_size: null, bars: null, ...captions, ...(captions.speech || {})});
+// A look's bars come in and go out over this long (the desktop's `BARS_FADE_S`).
+export const BARS_FADE_S = 0.2;
+// The scenes ([start, end, fades in, fades out] output seconds, the
+// desktop's `scene_spans`): each clip of the cut that is heard (not kept for
+// its picture, not a held frame) and shows a cue of the footage's own
+// speech, clips that follow one another as one. An edge that is a cut takes
+// the bars with it; only where the picture plays on do they fade. `remap` is
+// the timeline's TimeRemap.
+const flows = (a, b) => !isHold(a) && !isHold(b) && Math.abs(Number(a.source_end) - Number(b.source_start)) < 0.05;
+export function sceneSpans(doc, remap, cues) {
+  const spans = [], timeline = doc.timeline;
+  timeline.forEach((seg, i) => {
+    if (isHold(seg) || seg.picture_only) return;
+    const [lo, hi] = remap.segmentOutputRange(i);
+    if (!cues.some(c => c.style === 'Creator' && onScreen(doc, c) && lo <= (c.start + c.end) / 2 && (c.start + c.end) / 2 < hi)) return;
+    const fadeIn = i > 0 && flows(timeline[i - 1], seg), fadeOut = i + 1 < timeline.length && flows(seg, timeline[i + 1]);
+    const last = spans[spans.length - 1];
+    if (last && Math.abs(last[1] - lo) < 1e-6) { last[1] = hi; last[3] = fadeOut; }
+    else spans.push([lo, hi, fadeIn, fadeOut]);
+  });
+  return spans;
+}
+// How many caption lines the block keeps room for (the desktop's rule): the
+// project's, less the line of what is heard when no cue shows one.
+export function lineSlots(lines, cues) {
+  const heard = lines.indexOf('heard');
+  return lines.length - (heard >= 0 && !cues.some(c => c.rows.some(row => row.position === heard)));
+}
+// The look a cue is drawn in: the speech's for the footage's words.
+export const lookOf = (captions, cue) => cue.style === 'Creator' ? speechLook(captions) : captions;
+// Whether the picture shows a cue (the desktop's `on_screen`): every cue,
+// but the narrator's when its captions ship only as a file.
+export const onScreen = (doc, cue) => cue.style !== 'Narrator' || doc.metadata.narrator_captions !== 'file';
+// Whether a cue sits at its look's own height, not the one searched for
+// the video (the desktop leaves it out of that search).
+export const ownHeight = (captions, cue) => cue.style === 'Creator' && (captions.speech || {}).bottom != null;
 
 // A look's colour as #rrggbb: the desktop's colour names, or the hex it is.
 const NAMED = {white: '#ffffff', black: '#000000', yellow: '#ffff00', cyan: '#00ffff'};

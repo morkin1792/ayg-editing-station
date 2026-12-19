@@ -279,7 +279,8 @@ function hookHtml({kind, title, problems}) {
 function holdHtml({seg}) {
   return `<h3>Hold</h3>
     <p class="fine">The frame at ${clock(seg.freeze_at, 2)} of the footage${seg.motion === 'boomerang'
-      ? ', played back and forth by the desktop (drawn still here)' : ''}.</p>
+      ? ', played back and forth by the desktop (drawn still here)' : ''}${seg.card_freeze
+      ? `, held under ${esc(seg.card_freeze.person)}'s name card in the ${esc(seg.card_freeze.look)} look (drawn by the desktop; still here), the narrator talking on` : ''}.</p>
     <label>Seconds <input id="holdDuration" type="number" min="0.2" max="10" step="0.1" value="${esc(seg.duration)}"></label>
     <div class="row"><button id="sharpBtn">Sharpest frame nearby</button> <button id="removeHoldBtn">Remove the hold</button></div>`;
 }

@@ -3,8 +3,9 @@
 // output time (a replayed moment is captioned each time it plays), never
 // under the narrator's voice, nor in a picture-only clip, a held frame or a
 // recap; cues of a few words that never cross a pause, a sentence end or a
-// change of writing system; the narrator's cues from each line's word
-// timings, leaving before a held frame. The footage words are the transcript's,
+// change of writing system, or, for words read from a subtitle track, the
+// track's own lines, each whole; the narrator's cues from each
+// line's word timings, leaving before a held frame. The footage words are the transcript's,
 // fixes applied, then prepared as the desktop prepares them (`captionWords`).
 // Pure: no DOM.
 import {TimeRemap, isHold, round3, same} from './remap.js';
@@ -13,6 +14,7 @@ import {cleanViewerText, scriptOf} from './viewertext.js';
 
 const SPOKEN = 'spoken';          // a caption line showing whatever the cue is said in
 const PAUSE_S = 1.0;                     // a silence this long ends a cue
+const SHORTEST_LINE_S = 0.5;             // less of a subtitle track's line than this is not shown
 const CLOSERS = new Set(['"', "'", '`', '´', '’', '”', ')', ']', '}', '»', '」', '』']);
 const ENDERS = new Set(['.', '?', '!', ':', ';', '…', '。', '！', '？']);
 const OPENERS = new Set([...'「『（(［[«“‘¿¡']);
@@ -136,7 +138,16 @@ function creatorChunks(doc, words, perCue) {
     const timed = readable(words.filter(w => s0 <= w.start && w.start < s1).map(w => ({
       ...w, start: base + (w.start - s0) / rate, end: base + (Math.min(w.end, s1) - s0) / rate})))
       .filter(w => !within(w.start + (w.end - w.start) / 2, narrated));
-    for (const run of scriptRuns(timed)) for (const cue of cuesOf(run, perCue)) chunks.push(chunk('Creator', cue));
+    // Words of one line of a subtitle track (`captionWords`) are one cue, shown whole; the others are cut as heard words.
+    for (let a = 0, b = 1; a < timed.length; a = b++) {
+      const line = timed[a].line ?? null;
+      while (b < timed.length && (timed[b].line ?? null) === line) b++;
+      const said = timed.slice(a, b);
+      if (line !== null) {
+        if (said[said.length - 1].end - said[0].start >= SHORTEST_LINE_S) chunks.push(chunk('Creator', said, said.map(w => w.text).join(' ')));
+      }
+      else for (const run of scriptRuns(said)) for (const cue of cuesOf(run, perCue)) chunks.push(chunk('Creator', cue));
+    }
   });
   return chunks;
 }
@@ -321,7 +332,8 @@ export const applyFixes = (transcript, fixes) => ({...transcript, words: replace
 // The words the captions are cut from: the conversation (words said inside
 // an aside left out), each token cleaned as a subtitle reads it (a token
 // that cleans to nothing is gone), with its writing system and whether it
-// has a letter or a digit. Collection seconds.
+// has a letter or a digit. Collection seconds. A word read from a subtitle
+// track keeps the line of the track it is in (`line`, that line's start).
 export function captionWords(transcript) {
   const asides = transcript.asides || [];
   const out = [];
@@ -330,7 +342,8 @@ export function captionWords(transcript) {
     if (mid !== null && asides.some(a => a.start <= mid && mid < a.end)) continue;
     const text = cleanSubtitleText(w.word);
     if (w.start == null || !text) continue;
-    out.push({text, start: w.start, end: w.end, script: scriptOf(text), alnum: /[\p{L}\p{N}]/u.test(text)});
+    out.push({text, start: w.start, end: w.end, script: scriptOf(text), alnum: /[\p{L}\p{N}]/u.test(text),
+              line: w.line ?? null});
   }
   return out;
 }

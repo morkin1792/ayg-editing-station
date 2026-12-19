@@ -66,9 +66,10 @@ export function refreshSummaryWindows(doc) {
         if (hold !== null && spanEnd >= piece.source_end - 1e-6) end = remap.segmentOutputRange(hold)[1];
         break;
       }
-      if (hold !== null && isLine) {
-        // The voice waits while a frame is held mid-line, never inside a
-        // word. `at` is seconds of the voice played.
+      if (hold !== null && isLine && !timeline[hold].card_freeze) {
+        // The voice waits while a frame is held mid-line (a name card's held
+        // frame is talked over), never inside a word. `at` is seconds of the
+        // voice played.
         const [h0, h1] = remap.segmentOutputRange(hold);
         const atempo = Number(unit.atempo || 1);
         let at = h0 - start - held;

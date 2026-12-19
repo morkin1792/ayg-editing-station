@@ -15,7 +15,8 @@
 // wrapped inside the side margins, the current word popped). What the
 // desktop draws and this page does not draw yet is named on screen
 // (pending.js), never faked here.
-import {burnMs, captionBand, captionBottom, cueAt, hexColour, rowColours, wrapRow} from './captions.js';
+import {BARS_FADE_S, burnMs, captionBand, captionBottom, cueAt, hexColour, lineSlots, lookOf, onScreen, ownHeight, rowColours,
+        sceneSpans, speechLook, wrapRow} from './captions.js';
 import {framing, middleBands, outputFaces} from './faces.js';
 import {overlayGeometry} from './geometry.js';
 import {asideCards, blurPlan, labelCards, labelFont, labelSize, manualBlurs, seriesWords, stackedTops} from './labels.js';
@@ -42,6 +43,7 @@ const ASIDE_FADE = [0.12, 0.2];       // a reaction's card fades in and out over
 const ASIDE_MARGIN = 0.04;            // its side margin, of the width
 const LABEL_FADE_S = 0.2;             // a part label fades in over this
 const DIM = 'rgba(0, 0, 0, 0.45)';    // the frame under a part's end card
+const CAPTION_SHADOW = 'rgba(0, 0, 0, 0.53)';   // a caption's drop shadow, as the desktop casts it
 const CEILING = 0.62;                 // the reactions stay above this share of the height when no caption shows
 const SIDE_MARGIN = 60;               // the caption block's side margins, as the desktop writes them
 const CAPTION_GRAB = 12;              // the caption block is grabbed this far past its rows (frame pixels)
@@ -79,6 +81,8 @@ export class Compositor {
     this.fontFaces = [];              // the fonts this instance added to the page
     this.entered = new Set();         // cutaways whose window we are inside
     this.dragBottom = null;           // the caption block's bottom while it is dragged
+    this.slots = 0;                   // the caption lines the block keeps room for (`setCues`)
+    this.scenes = [];                 // where the speech look's bars stay (`setCues`)
     this.dragged = null;              // {id, fields}: the item dragged on the preview, drawn with these fields
     this.overlay = null;              // (ctx, t): drawn over each preview frame (the selection's handles)
     this.fonts = fontsOf(job);        // the texts' measurements, once the fonts are loaded
@@ -312,9 +316,13 @@ export class Compositor {
   // labels' cards. A recompute after an edit calls only this.
   setCues(cues) {
     const {doc} = this;
-    this.cues = cues;
+    // The picture shows only the cues on screen; the height is searched for those not at their look's own.
+    cues = this.cues = cues.filter(cue => onScreen(doc, cue));
+    this.slots = lineSlots(doc.metadata.subtitle_lines, cues);
+    this.scenes = speechLook(this.style.captions).bars ? sceneSpans(doc, this.remap, cues) : [];
     const rows = doc.metadata.subtitle_lines.length;
-    this.bottom = doc.captions.auto ? captionBottom(cues, this.zoomed, this.style.captions, rows, this.H) : doc.captions.bottom;
+    const placed = cues.filter(cue => !ownHeight(this.style.captions, cue));
+    this.bottom = doc.captions.auto ? captionBottom(placed, this.zoomed, this.style.captions, rows, this.H) : doc.captions.bottom;
     this.band = cues.some(cue => cue.rows.length) ? captionBand(this.bottom, rows, this.style.captions.size, this.H) : null;
     this.texts = this.textPlans();
     [this.lastCards, this.cards] = [this.cards, new Map()];
@@ -525,6 +533,19 @@ export class Compositor {
     for (const card of shown.labels)
       out.push({kind: 'label', id: null, box: placed(card), hit: () => ({box: placed(card)()}),
                 draw: () => this.drawCard(card, fadeAt(tf, round3(card.start), LABEL_FADE_S, STILL_FPS))});
+    // The speech look's bars, for the whole scene, under its captions.
+    const scene = this.scenes.find(([start, end]) => start <= t && t < end);
+    if (scene) out.push({kind: 'bars', id: null, box: () => [0, 0, W, H], draw: () => {
+      const [top, low] = speechLook(this.style.captions).bars.map(share => Math.round(H * share));
+      this.ctx.save();
+      // A cut takes the bars with it; they fade only where the picture plays on.
+      this.ctx.globalAlpha = Math.max(0, Math.min(1, scene[2] ? (t - scene[0]) / BARS_FADE_S : 1,
+                                                  scene[3] ? (scene[1] - t) / BARS_FADE_S : 1));
+      this.ctx.fillStyle = '#000000';
+      this.ctx.fillRect(0, 0, W, top);
+      this.ctx.fillRect(0, H - low, W, low);
+      this.ctx.restore();
+    }});
     const cue = this.cueAt(t);
     if (cue && cue.cue.rows.length) {
       const box = () => {
@@ -966,30 +987,40 @@ export class Compositor {
   // the block's bottom, which is a whole pixel count above the frame's
   // bottom (the desktop's MarginV).
   layoutCaptions(shown) {
-    const {ctx, W, H} = this, cap = this.style.captions, name = this.style.fonts.captions;
+    const {ctx, W, H} = this, cap = lookOf(this.style.captions, shown.cue), name = this.style.fonts.captions;
     const cell = name ? this.job.font_metrics[name] : ARIAL;
     const rows = shown.cue.rows;
-    const slots = Math.max(this.doc.metadata.subtitle_lines.length, ...rows.map(row => row.position + 1));
-    ctx.font = `${shown.cue.style === 'Narrator' && cap.italic_narrator ? 'italic ' : ''}bold ${cap.size * cell.em}px "${this.font('captions')}"`;
-    const gap = ctx.measureText(' ').width, lines = [];
+    const slots = Math.max(this.slots, ...rows.map(row => row.position + 1));
+    const lines = [];
     for (let position = 0; position < slots; position++) {
-      const row = rows.find(r => r.position === position);
-      if (!row) { lines.push({row: null, words: [], from: 0}); continue; }
+      // A line under the top one may have its own size (the look's `bottom_size`).
+      const size = position && cap.bottom_size ? cap.bottom_size : cap.size;
+      const font = `${shown.cue.style === 'Narrator' && cap.italic_narrator ? 'italic ' : ''}bold ${size * cell.em}px "${this.font('captions')}"`;
+      ctx.font = font;
+      const gap = ctx.measureText(' ').width, row = rows.find(r => r.position === position);
+      if (!row) { lines.push({row: null, words: [], from: 0, size, font, gap}); continue; }
       const words = (row.pending ? PENDING : row.text).split(' ')
         .map(word => cap.uppercase && !row.pending ? word.toUpperCase() : word);
       const widths = words.map(word => ctx.measureText(word).width);
       for (const [from, to] of wrapRow(widths, gap, W - 2 * SIDE_MARGIN))
-        lines.push({row, words: words.slice(from, to), widths: widths.slice(from, to), from});
+        lines.push({row, words: words.slice(from, to), widths: widths.slice(from, to), from, size, font, gap});
     }
-    const bottom = H - Math.trunc(H * (1 - (this.dragBottom ?? this.bottom)));
-    return {lines, gap, bottom, top: bottom - lines.length * cap.size,
-            baseline: k => bottom - cap.size * cell.descent - (lines.length - 1 - k) * cap.size};
+    const height = ownHeight(this.style.captions, shown.cue) ? cap.bottom : this.dragBottom ?? this.bottom;
+    const bottom = H - Math.trunc(H * (1 - height));
+    const under = k => lines.slice(k + 1).reduce((sum, line) => sum + line.size, 0);
+    return {lines, bottom, top: bottom - under(-1), baseline: k => bottom - lines[k].size * cell.descent - under(k)};
   }
 
   // The caption the desktop's burn shows on the frame output second t falls
   // in, and its word being said (`cueAt`), or null.
   cueAt(t) {
-    return cueAt(this.cues, burnMs(this.frame(t), this.fps), this.style.captions.animation);
+    return cueAt(this.cues, burnMs(this.frame(t), this.fps), cue => lookOf(this.style.captions, cue).animation);
+  }
+
+  // Whether the caption at time t sits at its look's own height: dragging moves the others'.
+  captionFixed(t) {
+    const shown = this.cueAt(t);
+    return !!shown && ownHeight(this.style.captions, shown.cue);
   }
 
   // The caption block at time t in frame pixels ({top, bottom}), or null
@@ -1005,24 +1036,26 @@ export class Compositor {
 
   // The caption block at time t: rows top first, the current word of the
   // row carrying the spoken words popped, a row waiting for its
-  // translation grey and plain. As libass draws the block (one event, no
-  // shadow): every word's outline first, then every fill, so a wrapped
-  // line's outline never covers the line above.
+  // translation grey and plain. As libass draws the block (one event):
+  // the look's drop shadow when it has one (the speech's: the outlined
+  // words again, black and half clear, that many pixels down and right),
+  // then every word's outline, then every fill, so a wrapped line's
+  // outline never covers the line above.
   drawCaptions(t) {
     const shown = this.cueAt(t);
     if (!shown || !shown.cue.rows.length) return;
-    const {ctx, W} = this, cap = this.style.captions;
+    const {ctx, W} = this, cap = lookOf(this.style.captions, shown.cue);
     ctx.save();
     const layout = this.layoutCaptions(shown), words = [];
     layout.lines.forEach((line, k) => {
       if (!line.words.length) return;
       const colours = rowColours(line.row.position, cap);
-      let x = W / 2 - (line.widths.reduce((sum, w) => sum + w, 0) + layout.gap * (line.widths.length - 1)) / 2;
+      let x = W / 2 - (line.widths.reduce((sum, w) => sum + w, 0) + line.gap * (line.widths.length - 1)) / 2;
       line.words.forEach((text, i) => {
-        words.push({text, x, y: layout.baseline(k), plain: line.row.pending, outline: colours.outline,
+        words.push({text, x, y: layout.baseline(k), font: line.font, plain: line.row.pending, outline: colours.outline,
                     fill: line.row.pending ? '#c8c8c8'
                       : line.row.original && line.from + i === shown.wordIndex ? colours.pop : colours.fill});
-        x += line.widths[i] + layout.gap;
+        x += line.widths[i] + line.gap;
       });
     });
     const bordered = words.filter(word => !word.plain), stroke = cap.stroke > 0;   // a pending row is plain
@@ -1030,12 +1063,20 @@ export class Compositor {
     ctx.textBaseline = 'alphabetic';
     ctx.lineJoin = 'round';
     ctx.lineWidth = cap.stroke * 2;
+    if (cap.shadow > 0) for (const word of bordered) {
+      ctx.strokeStyle = ctx.fillStyle = CAPTION_SHADOW;
+      ctx.font = word.font;
+      if (stroke) ctx.strokeText(word.text, word.x + cap.shadow, word.y + cap.shadow);
+      ctx.fillText(word.text, word.x + cap.shadow, word.y + cap.shadow);
+    }
     if (stroke) for (const word of bordered) {
       ctx.strokeStyle = hexColour(word.outline);
+      ctx.font = word.font;
       ctx.strokeText(word.text, word.x, word.y);
     }
     for (const word of words) {
       ctx.fillStyle = word.fill;
+      ctx.font = word.font;
       ctx.fillText(word.text, word.x, word.y);
     }
     ctx.restore();

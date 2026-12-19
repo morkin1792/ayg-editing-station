@@ -25,7 +25,8 @@ export const db = x => 10 ** (x / 20);
 export function duckGain(windows, fade, release, t) {
   if (!windows.length) return 1;
   const f = Math.max(fade, 0.01), r = Math.max(release ?? fade, 0.01);
-  const floor = Math.min(...windows.map(([, , level]) => db(level)));
+  // A window may also turn a sound up (a scene's level): the floor never above unity.
+  const floor = Math.min(1, ...windows.map(([, , level]) => db(level)));
   let sum = 0;
   for (const [start, end, level] of windows)
     sum += (1 - db(level)) * clamp01((t - (start - f)) / f) * clamp01((end + r - t) / r);
@@ -158,6 +159,31 @@ export function loudStretches(levels, words, listen, loud) {
   return out;
 }
 
+// The stretches played in the characters' own voices (a retelling's moments), output seconds.
+export function momentSpans(timeline) {
+  const remap = new TimeRemap(timeline);
+  return timeline.flatMap((seg, i) => seg.role === 'moment' ? [remap.segmentOutputRange(i)] : []);
+}
+
+export const narrationTarget = (masterI, rules) => Math.min(-12, Math.max(-30, masterI + rules.narration.gain_over_original_db));
+
+// [start, end, dB]: each scene brought to `under` dB below the narrator's target, its own ups and downs kept,
+// within `scene.level_db`; its loudness read off the master's seconds, put on the LUFS scale by the master's own.
+export function sceneLevels(spans, levels, masterI, under, rules) {
+  const {level_db: [lo, hi], silent_db: silent} = rules.scene;
+  const heard = levels.filter(l => l > silent);
+  if (under === null || under === undefined || !heard.length) return [];
+  const energy = dbs => 10 * Math.log10(dbs.reduce((sum, l) => sum + 10 ** (l / 10), 0) / dbs.length);
+  const offset = masterI - energy(heard), target = narrationTarget(masterI, rules) - under, out = [];
+  for (const [start, end] of spans) {
+    const seconds = levels.slice(Math.trunc(start), Math.max(Math.trunc(start) + 1, Math.ceil(end))).filter(l => l > silent);
+    if (!seconds.length) continue;
+    const gain = Math.min(Math.max(target - energy(seconds) - offset, lo), hi);
+    if (Math.abs(gain) >= 0.5) out.push([start, end, gain]);
+  }
+  return out;
+}
+
 // [start, end, duck dB] of the narration lines that play, from where a line's voice starts to where its
 // last piece ends (its pauses included).
 export function unitWindows(doc, rules) {
@@ -198,9 +224,12 @@ export function mixRuns(doc, music) {
     || Number((doc.metadata.original_audio || {}).base_db || 0) !== 0;
 }
 
-// The windows the document stores: `envelope` (the loud stretches) and `ride` (the music's, only with music).
-export function audioWindows(narration, words, speech, levels, listen, asides, masterI, narrated, music, rules) {
-  const envelope = loudStretches(levels, words, listen.flat(), rules.loud).map(([s, e, db]) => [s, e, db, 'loud']);
+// The windows the document stores: `envelope` (the loud stretches, each scene at its level) and `ride` (the
+// music's, only with music). `scenes`: momentSpans; `under`: `metadata.original_audio.scene_under_db`.
+export function audioWindows(narration, words, speech, levels, listen, asides, masterI, narrated, music, scenes, under, rules) {
+  const levelled = sceneLevels(scenes, levels, masterI, under, rules);
+  const envelope = [...loudStretches(levels, words, [...listen.flat(), ...levelled.map(([s, e]) => [s, e])], rules.loud)
+    .map(([s, e, db]) => [s, e, db, 'loud']), ...levelled.map(([s, e, db]) => [s, e, db, 'level'])];
   if (!music) return {envelope, ride: []};
   const lines = narration.map(([s, e]) => [s, e]);
   const ride = musicRide(masterI, narrated ? null : speech, voiceStretches(lines, words, rules.music), listen, lines, asides, rules);
@@ -239,7 +268,7 @@ export function planAudio(doc, data, remap, rules) {
   const speech = leveled.filter(([[a, b]]) => !quiet.some(([lo, hi]) => lo <= (a + b) / 2 && (a + b) / 2 < hi));
   const planned = audioWindows(narration, speech.map(([span]) => span), speech, levels,
     listenSpans(doc.timeline, doc.listen || []), reactionSpans(doc.timeline, data.asides || []),
-    masterI, narration.length > 0, music, rules);
+    masterI, narration.length > 0, music, momentSpans(doc.timeline), (doc.metadata.original_audio || {}).scene_under_db, rules);
   const taken = takenIds(doc), out = {};
   for (const [key, prefix] of [['envelope', 'e'], ['ride', 'r']]) {
     const kept = (doc.audio[key] || []).filter(w => !w.auto), claimed = new Set(kept.filter(w => w.of).map(w => w.of));

@@ -98,12 +98,15 @@ function musicSection(item, source, ride, rules) {
 
 // Where the original sound is dipped, by how much, when the mix runs: under each line, in the stored windows
 // (the editor's and the planned ones), and where a clip is kept for its picture alone (the dip stays inside
-// that clip, except at the video's own edges, where there is no line to keep).
+// that clip, except at the video's own edges, where there is no line to keep). A project with its own level for
+// those clips (`picture_db`) and a scene fade (`scene_fade_s`) lowers them from their first sample to their last:
+// the clips beside them fade in and out over that long (`quietFade`).
 function originalDips(doc, rules, pictureOnlyDb, end) {
-  const edge = rules.quiet_fade_s;
+  const edge = rules.quiet_fade_s, meta = doc.metadata.original_audio || {}, level = meta.picture_db ?? pictureOnlyDb;
   return {narration: unitWindows(doc, rules),
           envelope: doc.audio.envelope.filter(w => !w.off).map(w => [w.start, w.end, w.db]),
-          quiet: pictureOnlySpans(doc.timeline).map(([a, b]) => [a + edge * (a > 0), b - edge * (b < end), pictureOnlyDb])};
+          quiet: pictureOnlySpans(doc.timeline).map(([a, b]) => meta.scene_fade_s ? [a, b, level]
+            : [a + edge * (a > 0), b - edge * (b < end), level])};
 }
 
 // Each layer carries `lead`, the seconds the engine schedules it earlier so the page's limiters (5 ms each) line
@@ -140,7 +143,7 @@ export function mixPlan(doc, job, remap, framer) {
     duration, lift_db: lift, lift_step: rules.lift_step_s, lra_lu: rules.lra_lu, limiters: {pre: rules.mix_limit, final_db: rules.true_peak_db},
     original: {pieces, lead: 2 * LOOK_AHEAD_S, base: base ? db(base) : 1,
                duck: runs ? originalDips(doc, rules, job.rules.picture_only_db, duration) : {narration: [], envelope: [], quiet: []},
-               fade: meta.fade_s ?? rules.narration.fade_s, quietFade: rules.quiet_fade_s},
+               fade: meta.fade_s ?? rules.narration.fade_s, quietFade: meta.scene_fade_s || rules.quiet_fade_s},
     // the desktop fades its levelled mix only when it levels one (a master level is set)
     opening_fade: rules.opening_fade_s, levelled_fade: rules.master_lufs == null ? 0 : rules.opening_fade_s,
     narration: playing(doc).map(unit => narrationLine(unit, sound.gains)),
