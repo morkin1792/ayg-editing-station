@@ -1,6 +1,7 @@
 // Where each placed item shows, in output seconds: the desktop renderer's
 // placement rules (text windows, picture windows, anchor times) and its
 // narration anchor's word lookup, ported. Pure: no DOM, no media.
+import {isCharBased, tokenize} from './language.js';
 import {underBlur} from './marks.js';
 import {isHold} from './remap.js';
 
@@ -12,45 +13,88 @@ export const itemDuration = item => Number(item.duration || DEFAULT_DURATION);
 
 // The desktop's spoken-word match: only the leading and trailing characters
 // of the set go, inner ones stay.
-const EDGE_PUNCTUATION = '.,;:!?\u2026"\'()\\[\\]\u00ab\u00bb\u201c\u201d\u2018\u2019';
+const EDGE_PUNCTUATION = '.,;:!?\u2026"\'()\\[\\]\u00ab\u00bb\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f\uff08\uff09\u3001\u3002\uff01\uff1f \\t\\n';
 const EDGE = new RegExp(`^[${EDGE_PUNCTUATION}]+|[${EDGE_PUNCTUATION}]+$`, 'g');
-const bareWord = text => String(text || '').replace(EDGE, '').toLowerCase();
+const bareWord = text => String(text || '').replace(EDGE, '');
+
+// Where each of a line's words starts in its text: its take's timed words,
+// found in the text in order (the desktop's words of it: `tokenize` in the
+// narrator's language), else, when they are not that text's (a line reworded
+// here, not spoken again yet), the text's own words. An anchor is matched in
+// the text itself and lands on the word it starts in, as on the desktop:
+// timed words may have lost the spaces the text has ("Nintendo Switch").
+function wordStarts(unit, language) {
+  const text = String(unit.text || ''), starts = [];
+  let at = 0;
+  for (const word of (unit.word_timestamps || []).map(w => String(w.word).trim())) {
+    const found = word ? text.indexOf(word, at) : -1;
+    if (found < 0) break;
+    starts.push(found);
+    at = found + word.length;
+  }
+  if (starts.length && starts.length === unit.word_timestamps.length) return starts;
+  at = 0;
+  return tokenize(text, language).map(word => {
+    const found = text.indexOf(word, at);
+    at = found + word.length;
+    return found;
+  });
+}
+
+// How a word or phrase is matched (the desktop's `strong_claim_spans`): case
+// ignored, either apostrophe, a contraction however it is written, any
+// spacing between words.
+const CLAIM_PIECES = {"n't": "(?:n['\u2019]?t|\\s+not)", 'n\u2019t': "(?:n['\u2019]?t|\\s+not)",
+                      "'": "['\u2019]", '\u2019': "['\u2019]", ' ': '\\s+'};
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The index of the word (of `starts`, `wordStarts` in `text`) every
+// occurrence of `phrase` starts in, or with `last` ends in (the desktop's
+// `phrase_words`): whole words, anywhere in a language written without
+// spaces ("\u30eb\u30d5\u30a3" in "\u30eb\u30d5\u30a3\u306f").
+function phraseWords(text, starts, phrase, language, last) {
+  if (!phrase) return [];
+  const body = phrase.split(/(n['\u2019]t|['\u2019]| )/).map(piece => CLAIM_PIECES[piece] ?? escapeRegExp(piece)).join('');
+  const pattern = isCharBased(language) ? body : `(?<![\\p{L}\\p{N}_])(?:${body})(?![\\p{L}\\p{N}_])`;
+  return [...text.matchAll(new RegExp(pattern, 'giu'))]
+    .map(m => starts.findLastIndex(start => start <= (last ? m.index + m[0].length - 1 : m.index)));
+}
 
 // The word index a narration anchor resolves to NOW: the stored word
-// looked up again when the line was rewritten (nearest occurrence).
-function anchorWord(anchor, unit) {
-  const words = String(unit.text || '').split(/\s+/).filter(Boolean);
-  let index = Math.max(0, parseInt(anchor.word || 0, 10) || 0);
-  if (!words.length) return index;
-  index = Math.min(index, words.length - 1);
-  const key = bareWord(anchor.spoken);
-  if (!key || bareWord(words[index]) === key) return index;
-  const hits = words.map((w, i) => [bareWord(w) === key, i]).filter(([hit]) => hit).map(([, i]) => i);
-  if (!hits.length) return index;
-  return hits.reduce((best, i) => Math.abs(i - index) < Math.abs(best - index) ? i : best, hits[0]);
+// looked up again when the line was rewritten (nearest occurrence), in the
+// narrator's words (`language`).
+function anchorWord(anchor, unit, language, starts) {
+  let index = Math.max(0, parseInt(anchor.start_word_index || 0, 10) || 0);
+  if (!starts.length) return index;
+  index = Math.min(index, starts.length - 1);
+  const hits = phraseWords(String(unit.text || ''), starts, bareWord(anchor.spoken_anchor), language, !!anchor.after);
+  return hits.reduce((best, i) => best === null || Math.abs(i - index) < Math.abs(best - index) ? i : best, null) ?? index;
 }
+
+// Seconds a line's take plays for: its length at its tempo (0 before it has a take).
+export const playedLength = unit => Number(unit.voice_duration || 0) / Number(unit.atempo || 1);
 
 // Seconds after the unit's window starts that second t of its voice is
 // heard: later by every pause (a mark frozen mid-line) before it.
 export function voiceOffset(unit, t) {
-  return t + (unit.pauses || []).filter(([at]) => at <= t + 1e-6).reduce((sum, [, d]) => sum + d, 0);
+  return t + (unit.pause_points || []).filter(([at]) => at <= t + 1e-6).reduce((sum, [, d]) => sum + d, 0);
 }
 
 export function anchorOutputTimes(anchor, doc, remap) {
   if ('source_time' in anchor) return remap.storyTimes(Number(anchor.source_time));
-  const unit = (doc.narration || []).find(u => u.id === anchor.narration && !u.dropped);
+  const unit = (doc.narration || []).find(u => u.id === anchor.narration_id && !u.dropped);
   if (!unit) return [];
   const atempo = Number(unit.atempo || 1), base = Number(unit.window.start);
-  const word = anchorWord(anchor, unit), after = !!anchor.after;
+  const language = doc.metadata.main_locale, starts = wordStarts(unit, language);
+  const word = anchorWord(anchor, unit, language, starts), after = !!anchor.after;
   const stamps = unit.word_timestamps;
   if (stamps && stamps.length) {
     const w = stamps[Math.min(word, stamps.length - 1)];
     return [base + voiceOffset(unit, Number(after ? w.end : w.start) / atempo)];
   }
-  const words = String(unit.text || '').split(/\s+/).filter(Boolean);
-  const played = Number(unit.audio_duration || 0) / atempo;
-  if (!words.length || !played) return [base];
-  return [base + voiceOffset(unit, played * (Math.min(word, words.length - 1) + (after ? 1 : 0)) / words.length)];
+  const played = playedLength(unit);
+  if (!starts.length || !played) return [base];
+  return [base + voiceOffset(unit, played * (Math.min(word, starts.length - 1) + (after ? 1 : 0)) / starts.length)];
 }
 
 // A freeze highlight shows over its hold only; everything else follows its anchor.

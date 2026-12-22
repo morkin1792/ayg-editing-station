@@ -24,6 +24,7 @@ import {anchorOutputTimes, itemDuration, voiceOffset} from './placements.js';
 import {SHAPE_RATE} from './audio.js';
 import {gainCurve} from './soundrules.js';
 import {NOT_SHIPPED} from './pending.js';
+import {joinWords} from './viewertext.js';
 
 const LEFT = 84, PAD = 8;
 const ROWS = [['ruler', 18], ['text', 20], ['picture', 20], ['mark', 18], ['clip', 56], ['caption', 22],
@@ -83,14 +84,15 @@ export function clock(seconds, digits) {
 }
 
 // The words a clip says: the transcript words starting inside its source
-// range (the clip's line here and in the inspector). `words`: sorted by
-// start (`byStart`), the clip's first one found by binary search.
-export function said(seg, words) {
+// range (the clip's line here and in the inspector), read in the footage's
+// `locale`. `words`: sorted by start (`byStart`), the clip's first one found
+// by binary search.
+export function said(seg, words, locale) {
   let lo = 0, hi = words.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (words[mid].start < seg.source_start) lo = mid + 1; else hi = mid; }
   const out = [];
   for (let i = lo; i < words.length && words[i].start < seg.source_end; i++) out.push(words[i].word);
-  return out.join(' ') || '(no words)';
+  return joinWords(out, locale) || '(no words)';
 }
 
 // The words that have a start, sorted by it.
@@ -681,7 +683,7 @@ export class Timeline {
   // A narration line's take as a sound shape, where each moment of it is heard (its tempo and its pauses):
   // nothing until the take is decoded (the handler draws again then).
   drawShape(unit, top, h, alpha) {
-    const shape = unit.audio_file && this.handlers.shape(unit.audio_file);
+    const shape = unit.narrator_path && this.handlers.shape(unit.narrator_path);
     if (!shape) return;
     const {ctx} = this, atempo = Number(unit.atempo || 1), base = Number(unit.window.start), mid = top + h / 2;
     const [left, right] = [LEFT, LEFT + this.width];
@@ -729,7 +731,7 @@ export function collect({doc, remap, placements, cues, pending, selection, secti
     const marks = [seg.rate && `${seg.rate}x`, seg.rotate && `${seg.rotate}°`, seg.mirror && 'mirrored',
                    seg.zoom != null && `zoom ${Math.round(seg.zoom * 100)}%`,
                    seg.picture_only && 'picture only'].filter(Boolean);
-    items.push({track: 'clip', start, end, hold, index: i, seg, selected: i === clip, said: hold ? '' : said(seg, words),
+    items.push({track: 'clip', start, end, hold, index: i, seg, selected: i === clip, said: hold ? '' : said(seg, words, doc.metadata.source_locale),
                 pending: (pending.clips.get(seg.id) || []).join(', '),
                 label: (hold ? `hold ${seg.duration}s` : `${seg.id} · ${clock(seg.source_start, 1)}`)
                   + (marks.length ? ` · ${marks.join(' · ')}` : '')});

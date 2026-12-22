@@ -4,7 +4,7 @@
 // seconds. The engine builds its graph from this plan alone. Pure: no DOM.
 import {desktopPieces, isHold, round3, TimeRemap} from './remap.js';
 import {playing} from './cues.js';
-import {voiceOffset} from './placements.js';
+import {playedLength, voiceOffset} from './placements.js';
 import {db, hasMusic, mixRuns, pictureOnlySpans, planAudio, unitWindows} from './soundrules.js';
 import {planSfx} from './sfxplan.js';
 
@@ -55,15 +55,15 @@ const unmeasured = (what, id) => new Error(`no level measured for ${what} ${id}:
 
 // A line plays in pieces around its pauses, each placed after the pauses before it.
 function narrationLine(unit, gains) {
-  if (!(unit.audio_file in gains)) throw unmeasured('narration take', unit.id);
-  const start = Number(unit.window.start), cuts = [0, ...(unit.pauses || []).map(([at]) => at), null];
+  if (!(unit.narrator_path in gains)) throw unmeasured('narration take', unit.id);
+  const start = Number(unit.window.start), cuts = [0, ...(unit.pause_points || []).map(([at]) => at), null];
   const tempo = Math.abs(Number(unit.atempo || 1) - 1) > 1e-3 ? Number(unit.atempo) : 1;
   const pieces = cuts.slice(0, -1).map((from, k) => ({trimFrom: from, trimTo: cuts[k + 1], at: start + voiceOffset(unit, from)}));
   // Where the line's last sound ends (its take's length at its tempo, with the pauses before it), known from the
   // document so the engine decodes only the takes near the playhead; a take of unknown length ends with its window.
-  const played = Number(unit.audio_duration || 0) / tempo;
+  const played = playedLength(unit);
   const end = played > 0 ? start + voiceOffset(unit, played) : Number(unit.window.end);
-  return {id: unit.id, file: unit.audio_file, start, end, pieces, gain_db: gains[unit.audio_file], tempo,
+  return {id: unit.id, file: unit.narrator_path, start, end, pieces, gain_db: gains[unit.narrator_path], tempo,
           lead: 2 * LOOK_AHEAD_S};
 }
 
@@ -157,7 +157,7 @@ export function mixPlan(doc, job, remap, framer) {
 export function soundKeys(doc) {
   const music = hasMusic(doc), look = ({text, size, position, colour, font, template, tilt, ...rest}) => rest;
   return {sfx: JSON.stringify([doc.timeline, (doc.overlays || []).map(look), doc.narration, doc.privacy, doc.reframe]),
-          audio: JSON.stringify([doc.timeline, playing(doc).map(u => [u.id, u.window, u.pauses, u.audio_duration, u.atempo]),
+          audio: JSON.stringify([doc.timeline, playing(doc).map(u => [u.id, u.window, u.pause_points, u.voice_duration, u.atempo]),
                                  doc.listen, music, mixRuns(doc, music)])};
 }
 

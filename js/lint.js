@@ -22,7 +22,7 @@ function lintWarnings(doc, footageDuration) {
   timeline.forEach((seg, i) => {
     if (seen.has(seg.id)) warnings.push(`two clips are called ${seg.id}`);
     seen.add(seg.id);
-    if (seg.look && !('filters' in seg.look)) warnings.push(`clip ${seg.id}: look ${seg.look.name} has no filters`);
+    if (seg.grade && !('filters' in seg.grade)) warnings.push(`clip ${seg.id}: grade ${seg.grade.name} has no filters`);
     if (isHold(seg)) {
       if (seg.opens && (timeline[i + 1] || {}).id !== seg.opens)
         warnings.push(`the hold ${seg.id} opens ${seg.opens}, which no longer follows it`);
@@ -70,16 +70,16 @@ function lintWarnings(doc, footageDuration) {
     previous = m.end;
   }
   for (const s of doc.silences || [])
-    if (!(typeof s.start === 'number' && typeof s.end === 'number' && s.end > s.start))
-      warnings.push(`a silence at ${s.start} has no time left`);
+    if (!(typeof s.window?.start === 'number' && typeof s.window?.end === 'number' && s.window.end > s.window.start))
+      warnings.push(`a silence at ${s.window?.start} has no time left`);
   const lines = new Set((doc.narration || []).flatMap(unit => [unit.id, unit.gap_id]).filter(Boolean));
   const items = new Set([...timeline.map(seg => seg.id), ...lines]);
   for (const family of ['overlays', 'broll'])
     for (const item of doc[family] || []) {
       items.add(item.id);
       const anchor = item.anchor || {};
-      if ('narration' in anchor && !lines.has(anchor.narration))
-        warnings.push(`${item.id} is anchored to the line ${anchor.narration}, which is gone`);
+      if ('narration_id' in anchor && !lines.has(anchor.narration_id))
+        warnings.push(`${item.id} is anchored to the line ${anchor.narration_id}, which is gone`);
       if (item.hold && !timeline.some(seg => seg.id === item.hold && isHold(seg)))
         warnings.push(`${item.id} lost its frozen frame ${item.hold}`);
     }

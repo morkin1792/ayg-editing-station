@@ -97,14 +97,14 @@ export function setLine(doc, id, fields, exported) {
     throw new EditError("This line's words changed, so its take is stale: it is spoken again at Produce.");
   if (text !== undefined && text.trim() !== unit.text) {
     Object.assign(unit, {text: text.trim(), revoice: true});
-    for (const key of ['word_timestamps', 'timestamps_source', 'timed_checksum']) delete unit[key];
+    for (const key of ['word_timestamps', 'timestamps_source', 'narrator_checksum']) delete unit[key];
   }
   Object.assign(unit, rest);
 }
 
 // Whether this page can play the line: the job measured its take (`sound.gains`, by file). A line the desktop dropped
 // has no measured take, and is brought back by `restoreLine` instead.
-const heard = (unit, sound) => !!unit.audio_file && unit.audio_file in sound.gains;
+const heard = (unit, sound) => !!unit.narrator_path && unit.narrator_path in sound.gains;
 
 // Whether a dropped line's saved take still serves it: the job lists it and the words are unchanged (reworded, it is
 // spoken again, a voice call).

@@ -37,8 +37,8 @@ const markIds = (doc, test) => new Set((doc.overlays || []).filter(o => (o.kind 
 export function pendingWork(doc, exported, cues, rules, drawing, job) {
   const timelineChanged = !same(doc.timeline, exported.timeline);
   const windows = new Map((exported.narration || []).map(unit => [unit.id, JSON.stringify(unit.window)]));
-  const outgrown = unit => Number(unit.audio_duration || 0) / Math.max(Number(unit.atempo || 1), rules.narration_max_atempo)
-    + (unit.pauses || []).reduce((sum, [, d]) => sum + d, 0) > unit.window.end - unit.window.start + 0.05;
+  const outgrown = unit => Number(unit.voice_duration || 0) / Math.max(Number(unit.atempo || 1), rules.narration_max_atempo)
+    + (unit.pause_points || []).reduce((sum, [, d]) => sum + d, 0) > unit.window.end - unit.window.start + 0.05;
   const marked = key => (doc.narration || []).filter(unit => unit[key]).map(unit => unit.id);
   // A line silenced on this page is not spoken (Produce skips a dropped line), unless it is marked to come back.
   const revoiced = new Set((doc.narration || []).filter(unit => unit.revoice && (!unit.dropped || unit.restore)).map(unit => unit.id));
@@ -69,7 +69,7 @@ export function pendingWork(doc, exported, cues, rules, drawing, job) {
     restoreFree: new Set(restore.filter(id => kept.has(id))),
     restoreVoiced: new Set(restore.filter(id => !kept.has(id))),
     revoice: revoiced,
-    lines: new Set((doc.narration || []).filter(unit => !unit.dropped && unit.audio_file && unit.window
+    lines: new Set((doc.narration || []).filter(unit => !unit.dropped && unit.narrator_path && unit.window
       && windows.get(unit.id) !== JSON.stringify(unit.window) && outgrown(unit)).map(unit => unit.id)),
     framing: drawing.shots.length,
     reactionTranslations: new Set(drawing.untranslated.map(card => card.said)).size,
@@ -191,12 +191,12 @@ export const producesFirst = blockers => 'Produce makes first: ' + blockers.map(
 // system font the job does not carry).
 export function notDrawn(doc, job) {
   const broll = doc.broll || [], credit = job.rules.attribution;
-  const looks = [doc.metadata.look, ...doc.timeline.map(seg => seg.look)]
+  const looks = [doc.metadata.grade, ...doc.timeline.map(seg => seg.grade)]
     .filter(look => look && look.filters && !lookDrawable(job.looks[look.filters], Object.keys(job.luts)));
   return [
     [!!doc.metadata.clean_voices, 'the cleaned voices'],
     ...[...new Set(looks.map(look => look.name || look.filters))].map(name => [true, `the ${name} look`]),
-    [!!credit && !(credit.font in job.fonts) && broll.some(item => item.path && item.media === 'video' && item.source_channel),
+    [!!credit && !(credit.font in job.fonts) && broll.some(item => item.path && item.type === 'video' && item.source_channel),
      'credits on borrowed clips'],
     [(((doc.metadata.series || {}).story || {}).parts || 1) >= 2 && !labelFont(doc.metadata.style), 'part labels'],
   ].filter(([present]) => present).map(([, label]) => label);

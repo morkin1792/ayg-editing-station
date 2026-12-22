@@ -232,6 +232,6 @@ function table(gl, run, bitmap) {
 // with steps to draw, or the vignette. Only then does a browser without
 // WebGL2 draw something other than the desktop's video.
 export const showsLook = (doc, job) => !!job.rules.vignette || doc.timeline.some(seg => {
-  const chain = (seg.look || {}).filters ?? (doc.metadata.look || {}).filters;
+  const chain = (seg.grade || {}).filters ?? (doc.metadata.grade || {}).filters;
   return chain && (job.looks[chain] || []).length;
 });

@@ -38,7 +38,7 @@ export function teaserCount(timeline) {
 
 // The teaser's kind: a cliffhanger unless the document says reaction (as
 // the planner reads a plan that names none).
-export const hookKind = doc => (doc.metadata.hook || {}).kind ?? 'cliffhanger';
+export const hookKind = doc => doc.metadata.hook ?? 'cliffhanger';
 
 // The warnings for `doc`, [] for a cut that is not viral. `range`: the
 // story's [lo, hi] collection seconds.

@@ -13,6 +13,8 @@
 import {covers} from './faces.js';
 import {isHold, round3, roundHalfEven} from './remap.js';
 import {ANIMATIONS} from './rules.js';
+import {NEVER_ENDS_A_LINE, NEVER_STARTS_A_LINE} from './language.js';
+import {isCjk} from './viewertext.js';
 
 const LAST_WORD_HOLD_S = 0.4;
 const SHORTEST_WORD_S = 0.02;            // a popped word's window the desktop writes no line for
@@ -120,14 +122,50 @@ export function rowColours(position, captions) {
   return {fill: captions[`${side}_colour`], pop: captions[`${side}_pop`], outline: captions[`${side}_outline`]};
 }
 
-// A row's words in lines as the desktop's subtitle renderer wraps them
-// ("smart" wrapping): each line filled with as many words as fit in
-// `maxWidth`, then, while it evens two neighbouring lines, the upper
-// line's last word moved down. `widths` are the words' widths, `gap` a
-// space's; [[from, to]] word ranges, top first. A word wider than
-// `maxWidth` stands alone on its line.
-export function wrapRow(widths, gap, maxWidth) {
-  const width = (a, b) => widths.slice(a, b).reduce((sum, w) => sum + w, 0) + gap * Math.max(0, b - a - 1);
+// Kinsoku, the desktop's Japanese line rules: what never opens a line, and
+// what never closes one. The subtitle renderer breaks by the Unicode rules,
+// which also never open a line with a small kana or 々.
+const NEVER_STARTS = new Set([...NEVER_STARTS_A_LINE, ...'ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ々']);
+const GRAPHEMES = new Intl.Segmenter('ja', {granularity: 'grapheme'});
+
+// A caption row's words (as shown; `spaced[i]`: whether a space comes before
+// word i) cut where the desktop's subtitle renderer may break a line:
+// [[{text, word, space}]], each unit its pieces, each piece with the index of
+// the word it is part of and whether a space comes before it. A spaced
+// language breaks at its spaces; Japanese and Chinese, which have none,
+// between any two characters (each its own piece), but never before a
+// closing mark nor after an opening one.
+export function breakUnits(words, spaced) {
+  const pieces = [];
+  words.forEach((text, word) => {
+    let space = word > 0 && spaced[word], run = '';
+    const add = piece => { pieces.push({text: piece, word, space}); space = false; };
+    for (const {segment} of GRAPHEMES.segment(text)) {
+      if (!isCjk(segment)) { run += segment; continue; }
+      if (run) add(run);
+      add(segment);
+      run = '';
+    }
+    if (run) add(run);
+  });
+  const units = [];
+  pieces.forEach((piece, i) => {
+    const before = i && [...pieces[i - 1].text].pop(), first = [...piece.text][0];
+    const breaks = i && (piece.space || isCjk(before) || isCjk(first)) && !NEVER_STARTS.has(first) && !NEVER_ENDS_A_LINE.has(before);
+    if (!i || breaks) units.push([piece]);
+    else units[units.length - 1].push(piece);
+  });
+  return units;
+}
+
+// A row's units (`breakUnits`) in lines as the desktop's subtitle renderer
+// wraps them ("smart" wrapping): each line filled with as many units as fit
+// in `maxWidth`, then, while it evens two neighbouring lines, the upper
+// line's last unit moved down. `widths` are the units' widths, `gaps` the
+// space before each (none at a line's start); [[from, to]] unit ranges, top
+// first. A unit wider than `maxWidth` stands alone on its line.
+export function wrapRow(widths, gaps, maxWidth) {
+  const width = (a, b) => widths.slice(a, b).reduce((sum, w) => sum + w, 0) + gaps.slice(a + 1, b).reduce((sum, g) => sum + g, 0);
   const starts = [0];
   for (let i = 1; i < widths.length; i++)
     if (width(starts.at(-1), i + 1) > maxWidth) starts.push(i);

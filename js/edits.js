@@ -198,13 +198,13 @@ export function resetCaptionLook(doc, exported) {
 export function setCaptionHeight(doc, bottom) {
   if (!(bottom >= CAPTION_HEIGHT[0] && bottom <= CAPTION_HEIGHT[1]))
     throw new EditError(`A caption height is ${CAPTION_HEIGHT[0] * 100} to ${CAPTION_HEIGHT[1] * 100} percent of the height.`);
-  doc.captions = {bottom: round3(bottom), auto: false};
+  doc.caption_height = {bottom: round3(bottom), auto: false};
   return doc;
 }
 
 // The caption height left to the desktop.
 export function autoCaptionHeight(doc) {
-  doc.captions = {bottom: doc.captions.bottom, auto: true};
+  doc.caption_height = {bottom: doc.caption_height.bottom, auto: true};
   return doc;
 }
 
@@ -418,7 +418,8 @@ export function setLabels(doc, fields) {
 
 // What sourcing made and learned about a picture or cutaway (the
 // desktop's "search again" list).
-const SOURCED = ['path', 'verified', 'image_url', 'search_term_used', 'actual_depicts', 'source', 'bbox'];
+const SOURCED = ['path', 'verified', 'source_image_url', 'actual_depicts', 'source', 'bbox', 'image_model',
+                 'source_channel', 'source_video_id', 'source_video_timestamp', 'clip_anchor_offset'];
 
 // Another picture, or cutaway, for the item `id`: what sourcing made and
 // learned goes; its request (search terms, prompt) stays; the import
@@ -440,7 +441,7 @@ export function replacePicture(doc, family, id, name) {
   const item = itemOf(doc, family, id);
   if (family === 'overlays' && (item.kind || 'image') !== 'image')
     throw new EditError(`The ${nameOf(family, item)} is not a picture.`);
-  if (family === 'broll' && item.media === 'video') throw new EditError('A video cutaway is replaced by a clip, not a picture.');
+  if (family === 'broll' && item.type === 'video') throw new EditError('A video cutaway is replaced by a clip, not a picture.');
   for (const key of SOURCED) delete item[key];
   Object.assign(item, {path: name, source: 'upload'});
   return doc;
@@ -494,7 +495,7 @@ function takeAlong(doc, lines) {
   if (!names.size) return;
   for (const family of ['overlays', 'broll'])
     for (const item of [...(doc[family] || [])])
-      if (names.has((item.anchor || {}).narration) && doc[family].includes(item)) dropItem(doc, family, item);
+      if (names.has((item.anchor || {}).narration_id) && doc[family].includes(item)) dropItem(doc, family, item);
   dropNotes(doc, names);
 }
 
@@ -780,15 +781,15 @@ export function setClip(doc, index, fields) {
   return doc;
 }
 
-// The clip's look (null: none, a preset of the project's look or the
-// preview look) set on it and copied to its own holds; a "tip pause" hold
-// keeps its dimming, composed on the new look.
+// The clip's grade (null: none, a preset of the project's grades or the
+// preview look) set on it and copied to its own holds; a pause hold keeps
+// its "tip pause" dimming, composed on the new grade.
 export function setClipLook(doc, index, look, rules) {
   const seg = clipAt(doc, index, 'changed');
   for (const target of [seg, ...ownHolds(doc, index)]) {
-    if ((target.look || {}).name === 'tip pause')
-      target.look = {name: 'tip pause', filters: look ? `${look.filters},${rules.tip_pause_look}` : rules.tip_pause_look};
-    else setOrDrop(target, 'look', look && {name: look.name, filters: look.filters});
+    if (target.role === 'pause')
+      target.grade = {name: 'tip pause', filters: look ? `${look.filters},${rules.tip_pause_look}` : rules.tip_pause_look};
+    else setOrDrop(target, 'grade', look && {name: look.name, filters: look.filters});
   }
   return doc;
 }
@@ -796,7 +797,7 @@ export function setClipLook(doc, index, look, rules) {
 // The kind of the opening teaser, which the planner's rules read.
 export function setHookKind(doc, kind) {
   if (!HOOK_KINDS.includes(kind)) throw new EditError('A teaser is a cliffhanger or a reaction.');
-  doc.metadata.hook = {kind};
+  doc.metadata.hook = kind;
   return doc;
 }
 
@@ -813,7 +814,7 @@ export function holdAfter(doc, index, seconds, freezeAt) {
     id: newId(doc, `${seg.id}.hold`), holds: seg.id,
     freeze_at: round3(Math.min(seg.source_end, Math.max(seg.source_start, freezeAt))),
     duration: seconds, role: 'hold', sharp: true,
-    ...(seg.look ? {look: seg.look} : {}), ...(seg.rotate ? {rotate: seg.rotate} : {}),
+    ...(seg.grade ? {grade: seg.grade} : {}), ...(seg.rotate ? {rotate: seg.rotate} : {}),
     ...(seg.mirror ? {mirror: true} : {}), ...(seg.zoom != null ? {zoom: seg.zoom} : {}), ...(seg.at ? {at: seg.at} : {})});
   if (!isBound(doc)) insertTime(doc, end, seconds);
   refreshSummaryWindows(doc);
@@ -846,7 +847,7 @@ export function setHold(doc, index, fields) {
 
 // How a clip plays: what two parts must share to be one clip again, as
 // stored (a missing field is not its explicit default: no rate is not rate 1).
-const playing = seg => ['rate', 'rotate', 'mirror', 'picture_only', 'look', 'zoom', 'at'].map(key => seg[key] ?? null);
+const playing = seg => ['rate', 'rotate', 'mirror', 'picture_only', 'grade', 'zoom', 'at'].map(key => seg[key] ?? null);
 
 export function removeHold(doc, index) {
   const hold = doc.timeline[index];
@@ -862,11 +863,11 @@ export function removeHold(doc, index) {
   // A freeze that split a clip (an opener, or a mid-line freeze its line plays on over; a hold the editor added never split it): the two parts join again, by the desktop's
   // own rule, when the tail's footage starts within a millisecond of the
   // head's end (wherever the hold's frame was re-picked since) and both
-  // store the same speed, turn, mirror, sound and look; the lines it moved
+  // store the same speed, turn, mirror, sound and grade; the lines it moved
   // get their start back, the clip its elastic band. Parts that differ keep
   // their own settings: only the hold goes.
   const head = index > 0 ? doc.timeline[index - 1] : null, tail = doc.timeline[index] || null;
-  if (head && tail && (hold.opens === tail.id || (hold.holds === head.id && hold.role === 'freeze')) && Math.abs(head.source_end - tail.source_start) < 1e-3
+  if (head && tail && (hold.opens === tail.id || (hold.holds === head.id && ['freeze', 'pause'].includes(hold.role))) && Math.abs(head.source_end - tail.source_start) < 1e-3
       && same(playing(head), playing(tail))) {
     head.source_end = tail.source_end;
     for (const unit of [...(doc.narration || []), ...(doc.silences || [])].filter(u => u.segment_id)) {

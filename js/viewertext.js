@@ -2,6 +2,8 @@
 // out (`sep` where one carried a pause: a comma on a title or an on-screen
 // text, a space in a caption), terminal punctuation kept with the sentence
 // that owns it. Pure: no DOM.
+import {isCharBased} from './language.js';
+
 const WORD = '[\\p{L}\\p{N}_]';
 // The characters the desktop counts as white space (not JavaScript's \s: that has
 // U+FEFF and lacks U+0085 and U+001C to U+001F).
@@ -29,7 +31,7 @@ export const CLOSE_QUOTES = new Set(QUOTES.map(([, close]) => close));
 // vertical kana repeat marks and archaic hentaigana stay 'latin' or 'cjk'; extend when a cue needs them.
 const SCRIPTS = ['Greek', 'Cyrillic', 'Armenian', 'Hebrew', 'Arabic', 'Devanagari', 'Bengali', 'Tamil', 'Thai',
                  'Lao', 'Khmer', 'Myanmar', 'Tibetan', 'Georgian', 'Hangul', 'Ethiopic'];
-const NAMED_LETTERS = {'\u00aa': 'feminine', '\u00ba': 'masculine', '\u3005': 'ideographic', '\u3006': 'ideographic'};
+const NAMED_LETTERS = {'\u00aa': 'feminine', '\u00ba': 'masculine'};
 // The letters named "MODIFIER LETTER ...": their name's first word is not a script.
 const MODIFIER_LETTERS = new RegExp('[' + [
   [0x2b0, 0x2c1], [0x2c6], [0x2c8, 0x2d1], [0x2e0, 0x2e4], [0x2ec], [0x2ee], [0x10fc], [0x1d2c, 0x1d61], [0x1d78],
@@ -52,7 +54,34 @@ export function scriptOf(text) {
 // ponytail: the script test knows the engine's newer Unicode, so a character
 // added after the desktop's tables counts as kanji here; refresh the tables if one matters.
 const CJK_PUNCTUATION = /[\u3000-\u303f\uff00-\uffef]/u;
-const isCjk = ch => scriptOf(ch) === 'cjk' || CJK_PUNCTUATION.test(ch);
+export const isCjk = ch => scriptOf(ch) === 'cjk' || CJK_PUNCTUATION.test(ch);
+
+// The marks that open what follows (the desktop's `_OPENING_MARKS`).
+export const OPENERS = new Set([...'「『（(［[«“‘¿¡']);
+
+// What goes between text ending `before` and a word `after` (the desktop's
+// `word_gap`): nothing between two Japanese or Chinese characters, nor
+// between one and a mark after it or an opening mark before it; a space
+// between two other words. Beside anything else the text's language decides:
+// nothing in a language written without spaces, a space in any other. In an
+// unknown one (`locale` null) a digit or an opening mark is taken as
+// Japanese, a letter is not.
+export function wordGap(before, after, locale) {
+  if (!before || !after) return '';
+  const left = [...before].pop(), right = [...after][0];
+  if (!isCjk(left) && !isCjk(right)) return ' ';
+  if (isCjk(left) && isCjk(right)) return '';
+  if (OPENERS.has(left) || !(/[\p{L}\p{N}]/u.test(right) || OPENERS.has(right))) return '';
+  if (locale) return isCharBased(locale) ? '' : ' ';
+  const other = isCjk(left) ? right : left;
+  return /\p{Nd}/u.test(other) || OPENERS.has(other) ? '' : ' ';
+}
+// Spoken words back into text in `locale` (the desktop's `join_words`): `Riot Games`, `Switchを` in Japanese.
+export function joinWords(words, locale) {
+  let out = '';
+  for (const word of words.map(w => trimmed(String(w)))) out += wordGap(out, word, locale) + word;
+  return out;
+}
 
 // Python's str.strip(chars): every character of `chars` off both ends.
 function stripChars(text, chars) {
@@ -66,7 +95,8 @@ function stripChars(text, chars) {
 // Em and en dashes out, spacing tidied: a hyphen for an en-dash range
 // between numbers, nothing before punctuation, a plain space after it, and
 // `sep` elsewhere (a comma pause after Japanese or Chinese text, kana and
-// kanji, is the full-width one, with no space).
+// kanji, is the full-width one, with no space; a space pause beside them is
+// none, `wordGap`).
 function stripDashes(text, sep) {
   if (!text) return text;
   text = text.replace(RANGE_DASH, '-').replace(DASH_BEFORE_PUNCT, '');
@@ -75,7 +105,8 @@ function stripDashes(text, sep) {
   const comma = trimmed(sep) === ',' ? '、' : '';
   const before = text;
   text = before.replace(ANY_DASH, (m, at) =>
-    comma && at && isCjk([...before.slice(0, at)].pop()) ? comma : sep);
+    comma && at && isCjk([...before.slice(0, at)].pop()) ? comma
+      : sep === ' ' ? wordGap(before.slice(0, at), before.slice(at + m.length), null) : sep);
   return trimmed(stripChars(stripChars(trimmed(text), trimmed(sep)), comma));
 }
 

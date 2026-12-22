@@ -33,6 +33,7 @@ import {hookKind, hookProblems, teaserCount} from './hook.js';
 import {fixRefusal, fixText, pauseBlocked, templateOf, typedRefusal} from './rules.js';
 import {textLook, textShare} from './textlayout.js';
 import {hexColour} from './captions.js';
+import {joinWords} from './viewertext.js';
 import {cannotRender, encodingOf, renderCaps} from './media.js';
 import {Mezz, noFootage, stretchesOf} from './mezz.js';
 import {FINAL_FILE, NEEDS_WEBGL2, describe, renderFinal} from './render.js';
@@ -323,13 +324,13 @@ function selectFollowed(of) {
   else if (clipIndex(of) >= 0) select({kind: 'clip', index: clipIndex(of)});
 }
 
-// The look called `name` as a clip carries it: a preset of the project's
-// look, the preview look, or none (an empty name).
+// The grade called `name` as a clip carries it: a preset of the project's
+// grades, the preview look, or none (an empty name).
 const lookNamed = name => !name ? null
-  : {name, filters: name === 'preview' ? state.job.rules.preview_look : state.doc.metadata.style.looks[name]};
+  : {name, filters: name === 'preview' ? state.job.rules.preview_look : state.doc.metadata.style.grades[name]};
 
-// The clip looks an editor may pick: none, the project's presets, the preview.
-const lookChoices = () => [['', 'None'], ...Object.keys(state.doc.metadata.style.looks).map(name => [name, name]),
+// The clip grades an editor may pick: none, the project's presets, the preview.
+const lookChoices = () => [['', 'None'], ...Object.keys(state.doc.metadata.style.grades).map(name => [name, name]),
                            ...(state.job.rules.preview_look ? [['preview', 'Preview']] : [])];
 
 // The story's [lo, hi] collection seconds the hook rules clamp to.
@@ -517,7 +518,7 @@ function inspectorModel() {
     const seg = state.doc.timeline[index], next = state.doc.timeline[index + 1];
     if (isHold(seg)) return {kind: 'hold', index, seg};
     const teaser = index < teaserCount(state.doc.timeline) && state.doc.metadata.goal.cut_mode === 'viral';
-    return {kind: 'clip', index, seg, said: said(seg, timeline.words), endsOnHold: !!(next && next.holds === seg.id),
+    return {kind: 'clip', index, seg, said: said(seg, timeline.words, state.doc.metadata.source_locale), endsOnHold: !!(next && next.holds === seg.id),
             looks: lookChoices(), crop: seg.at ? null : cropModel(index, seg), view: viewModel(index, seg),
             hook: teaser ? {kind: hookKind(state.doc), problems: hookWarnings(),
                             title: !!state.doc.overlays.some(o => o.hook)} : null};
@@ -557,8 +558,8 @@ function inspectorModel() {
   const cue = (sel.cue && state.cues.find(c => Math.abs(c.start - sel.cue.start) < 1e-6)) || (shown && shown.cue) || null;
   const style = state.doc.metadata.style;
   return {kind: 'captions', cue, look: style.captions, stickers: style.text.stickers,
-          lines: state.doc.metadata.subtitle_lines, font: style.fonts.captions, fonts: Object.keys(state.job.fonts),
-          height: {...state.doc.captions, bottom: compositor.captionBottom()}, sound: soundModel()};
+          lines: state.doc.metadata.subtitle_lines, names: state.job.rules.line_names, font: style.fonts.captions, fonts: Object.keys(state.job.fonts),
+          height: {...state.doc.caption_height, bottom: compositor.captionBottom()}, sound: soundModel()};
 }
 
 // The sound settings: the original's own levels, the voice cleaning, whether the mix runs at all and the levels
@@ -573,7 +574,7 @@ function soundModel() {
 // still on disk, and whether it follows a clip.
 function lineModel(id) {
   const unit = state.doc.narration.find(other => other.id === id), {gains} = state.job.sound;
-  return {kind: 'line', item: unit, heard: !!unit.audio_file && unit.audio_file in gains, kept: soundedit.savedTake(unit, state.job.sound), bound: !!unit.segment_id,
+  return {kind: 'line', item: unit, heard: !!unit.narrator_path && unit.narrator_path in gains, kept: soundedit.savedTake(unit, state.job.sound), bound: !!unit.segment_id,
           chars: [...String(unit.text || '')].length, duckDefault: (state.doc.metadata.original_audio || {}).duck_db ?? state.job.rules.sound.narration.duck_db};
 }
 
@@ -811,7 +812,7 @@ function fixCaption(cue, text) {
   const words = cueSourceWords(compositor.remap, cue, transcriptWords());
   const refused = fixRefusal(words, cue.text, text);
   if (refused) return say(refused.text, refused.error);
-  const old = words.map(w => w.word).join(' '), fresh = fixText(text);
+  const old = joinWords(words.map(w => w.word), (state.data.transcript || {}).language), fresh = fixText(text);
   if (fresh === old) return;
   history.record(snapshot());
   state.fixes = [...state.fixes, {start: words[0].start, end: words[words.length - 1].end, old, new: fresh}];
@@ -838,11 +839,12 @@ function fixTranslation(cue, language, text) {
   if (refused) return say(refused.text, true);
   const lines = state.doc.metadata.subtitle_lines;
   if (cue.rows.some(row => !row.original && lines[row.position] === language && row.text === fresh)) return;
-  edit(`The ${language} line fixed`, doc => {
+  const name = state.job.rules.line_names[language];
+  edit(`The ${name} line fixed`, doc => {
     const edits = doc.caption_edits = doc.caption_edits || {};
     edits.translations = {...edits.translations, [cue.text]: {...(edits.translations || {})[cue.text], [language]: fresh}};
     return doc;
-  }, {unchanged: `The ${language} line already reads that.`});
+  }, {unchanged: `The ${name} line already reads that.`});
 }
 
 // What one history step holds: the document, the caption fixes and the sounds its plan found following nothing.

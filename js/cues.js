@@ -9,18 +9,28 @@
 // fixes applied, then prepared as the desktop prepares them (`captionWords`).
 // Pure: no DOM.
 import {TimeRemap, isHold, round3, same} from './remap.js';
-import {voiceOffset} from './placements.js';
-import {cleanViewerText, scriptOf} from './viewertext.js';
+import {isCharBased, languageCode, sameLanguage, tokenize} from './language.js';
+import {playedLength, voiceOffset} from './placements.js';
+import {OPENERS, cleanViewerText, joinWords, scriptOf, trimmed} from './viewertext.js';
 
 const SPOKEN = 'spoken';          // a caption line showing whatever the cue is said in
 const PAUSE_S = 1.0;                     // a silence this long ends a cue
 const SHORTEST_LINE_S = 0.5;             // less of a subtitle track's line than this is not shown
 const CLOSERS = new Set(['"', "'", '`', '´', '’', '”', ')', ']', '}', '»', '」', '』']);
 const ENDERS = new Set(['.', '?', '!', ':', ';', '…', '。', '！', '？']);
-const OPENERS = new Set([...'「『（(［[«“‘¿¡']);
 
-const LANGUAGE_CODES = {chinese: 'zh', english: 'en', japanese: 'ja', portuguese: 'pt', spanish: 'es'};
+// The scripts of the languages written without spaces between words (the
+// desktop tool's list).
+const UNSPACED_SCRIPTS = ['cjk', 'thai', 'lao', 'khmer', 'myanmar', 'tibetan'];
 const cleanSubtitleText = text => cleanViewerText(text);
+// Text as a transcript's words (the desktop's `transcript_words`): its
+// language's words (`tokenize`), a run of kana or kanji inside another
+// language cut as Japanese.
+export function speechTokens(text, locale) {
+  const ja = languageCode(locale) === 'ja';
+  return tokenize(text, locale).flatMap(token => !ja && scriptOf(token) === 'cjk' ? tokenize(token, 'ja') : [token])
+    .map(trimmed).filter(Boolean);
+}
 
 // Whether a word ends a sentence, looking through closing quotes and brackets.
 // A "." that is a word of its own ends none: Japanese tokens come that way
@@ -105,22 +115,25 @@ function scriptRuns(words) {
   return merged.map(([, run]) => run);
 }
 
-function chunk(style, words, text = null) {
+// One cue, its words joined in its speaker's language (`speakerLanguage`);
+// shown `whole`, it keeps no word timings.
+function chunk(style, words, meta, whole = false) {
+  const texts = words.map(w => w.text);
   return {style, start: words[0].start, end: words[words.length - 1].end, until: null,
-          text: text ?? words.map(w => w.text).join(' '),
-          words: text === null ? words.map(w => ({text: w.text, start: w.start, end: w.end})) : null};
+          text: joinWords(texts, speakerLanguage(style, texts.join(''), meta)),
+          words: whole ? null : words.map(w => ({text: w.text, start: w.start, end: w.end}))};
 }
 
-export const playing = doc => (doc.narration || []).filter(u => !u.dropped && u.audio_file);
+export const playing = doc => (doc.narration || []).filter(u => !u.dropped && u.narrator_path);
 const within = (t, spans) => spans.some(([lo, hi]) => lo <= t && t < hi);
 
 // [start, end] output seconds where a line's voice is heard: its played
 // length from its window's start, in pieces around its pauses.
 export function voiceSpans(unit) {
   const base = Number(unit.window.start);
-  const played = Number(unit.audio_duration || 0) / Number(unit.atempo || 1);
+  const played = playedLength(unit);
   if (!played) return [[base, Number(unit.window.end)]];
-  const cuts = [0, ...(unit.pauses || []).map(([at]) => at), played], spans = [];
+  const cuts = [0, ...(unit.pause_points || []).map(([at]) => at), played], spans = [];
   for (let k = 0; k + 1 < cuts.length; k++) {
     const [a, b] = [cuts[k], cuts[k + 1]];
     if (b > a) spans.push([base + voiceOffset(unit, a), base + voiceOffset(unit, a) + b - a]);
@@ -144,9 +157,9 @@ function creatorChunks(doc, words, perCue) {
       while (b < timed.length && (timed[b].line ?? null) === line) b++;
       const said = timed.slice(a, b);
       if (line !== null) {
-        if (said[said.length - 1].end - said[0].start >= SHORTEST_LINE_S) chunks.push(chunk('Creator', said, said.map(w => w.text).join(' ')));
+        if (said[said.length - 1].end - said[0].start >= SHORTEST_LINE_S) chunks.push(chunk('Creator', said, doc.metadata, true));
       }
-      else for (const run of scriptRuns(said)) for (const cue of cuesOf(run, perCue)) chunks.push(chunk('Creator', cue));
+      else for (const run of scriptRuns(said)) for (const cue of cuesOf(run, perCue)) chunks.push(chunk('Creator', cue, doc.metadata));
     }
   });
   return chunks;
@@ -162,7 +175,7 @@ const lineFixes = (doc, id) => ((doc.caption_edits || {}).narration || {})[id] |
 function lineWords(doc, unit, tokens) {
   const words = unit.word_timestamps.map(w => ({word: w.word, start: w.start, end: w.end}));
   const desktop = new Map(words.map((w, i) => [w, tokens.stamps[i]]));
-  return replaceWords(words, lineFixes(doc, unit.id)).map(w => ({...w, token: desktop.get(w)
+  return replaceWords(words, lineFixes(doc, unit.id), doc.metadata.main_locale).map(w => ({...w, token: desktop.get(w)
     || (text => ({text, alnum: /[\p{L}\p{N}]/u.test(text)}))(cleanSubtitleText(w.word))}));
 }
 
@@ -185,9 +198,9 @@ export function narratorFix(doc, cue, narrationWords, text) {
   let last = first;
   while (last + 1 < words.length && at(words[last + 1]) <= lastStart + 1e-6) last++;
   while (last + 1 < words.length && !words[last + 1].token.alnum) last++;
-  const span = words.slice(first, last + 1), old = span.map(w => w.word).join(' ');
+  const span = words.slice(first, last + 1), old = joinWords(span.map(w => w.word), doc.metadata.main_locale);
   const fix = {start: span[0].start, end: span[span.length - 1].end, old, new: text};
-  if (replaceWords(words, [fix]).every((w, i, all) => all.length === words.length && w === words[i]))
+  if (replaceWords(words, [fix], doc.metadata.main_locale).every((w, i, all) => all.length === words.length && w === words[i]))
     return {refused: 'These words sit too close to the ones around them to be fixed alone.'};
   const fixes = lineFixes(doc, unit.id), prior = fixes[fixes.length - 1];
   const again = prior && Math.abs(prior.start - fix.start) < 0.05 && Math.abs(prior.end - fix.end) < 0.05 && sameWords(prior.new, old);
@@ -207,8 +220,8 @@ function narratorChunks(doc, narrationWords, perCue) {
         return {...w.token, start, end: start + (w.end - w.start) / atempo};
       }));
       for (const words of cuesOf(timed, perCue)) {
-        const cue = {...chunk('Narrator', words), line: unit.id};
-        const held = (unit.pauses || []).map(([at]) => base + at).filter(t => t >= cue.end - 1e-6);
+        const cue = {...chunk('Narrator', words, doc.metadata), line: unit.id};
+        const held = (unit.pause_points || []).map(([at]) => base + at).filter(t => t >= cue.end - 1e-6);
         if (held.length) cue.until = Math.min(...held);
         chunks.push(cue);
       }
@@ -216,12 +229,14 @@ function narratorChunks(doc, narrationWords, perCue) {
     }
     // No word timings: the whole line over its played length, split evenly.
     // The words are the line's own text as it is now (a line the editor reworded has none of its old timings).
-    const played = Number(unit.audio_duration || 0) / atempo, textWords = cleanSubtitleText(unit.text || '').split(/\s+/).filter(Boolean);
+    const played = playedLength(unit);
+    const textWords = speechTokens(cleanSubtitleText(unit.text || ''), doc.metadata.main_locale);
     if (!played || !textWords.length) continue;
     const groups = [];
-    for (let i = 0; i < textWords.length; i += perCue) groups.push(textWords.slice(i, i + perCue).join(' '));
+    for (let i = 0; i < textWords.length; i += perCue) groups.push(joinWords(textWords.slice(i, i + perCue), doc.metadata.main_locale));
     const per = played / groups.length;
-    groups.forEach((text, i) => chunks.push({...chunk('Narrator', [{text, start: base + i * per, end: base + (i + 1) * per}], text), line: unit.id}));
+    groups.forEach((text, i) => chunks.push({...chunk('Narrator', [{text, start: base + i * per, end: base + (i + 1) * per}], doc.metadata, true),
+                                             line: unit.id}));
   }
   return chunks;
 }
@@ -240,15 +255,19 @@ export async function translationKey(text) {
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
 }
 
-// A cue's language when nothing is cached: its speaker's (the narrator's, or
-// the footage's), or "" (no line claims it) when the cue is written in
-// another script: Japanese answered mid-English must not show on the English
-// line.
-function speakerLanguage(cue, meta) {
-  const spoken = (cue.style === 'Narrator' ? meta.language : meta.source_language) || '';
-  const code = String(spoken).trim().toLowerCase();
-  const charBased = ['ja', 'zh'].includes(LANGUAGE_CODES[code] ?? code.split(/[-_]/)[0]);
-  return spoken && (scriptOf(cue.text) === 'cjk') === charBased ? spoken : '';
+// The language of a cue of `style` reading `text` (the desktop's
+// `speaker_language`): its speaker's (the narrator's, or the footage's), or
+// "" (no line claims it) when the cue is written in another script: Japanese
+// answered mid-English must not show on the English line. A Japanese cue may
+// hold more Latin letters than kana; any other language's is foreign once
+// half its letters are of an unspaced script. Also a cue's language when
+// nothing is cached.
+export function speakerLanguage(style, text, meta) {
+  const spoken = (style === 'Narrator' ? meta.main_locale : meta.source_locale) || '';
+  const letters = text.match(/\p{L}/gu) ?? [];
+  const unspaced = letters.filter(letter => UNSPACED_SCRIPTS.includes(scriptOf(letter))).length;
+  const own = isCharBased(spoken) ? unspaced > 0 : 2 * unspaced < letters.length;
+  return own || !letters.length ? spoken : '';
 }
 
 // The rows of one cue, top first: the cue's own words on the line of its
@@ -257,14 +276,14 @@ function speakerLanguage(cue, meta) {
 // the other lines wait for Produce (`pending`).
 function rowsOf(cue, entry, lines, meta) {
   if (entry === undefined) {
-    const spoken = speakerLanguage(cue, meta).toLowerCase();
-    return lines.map((language, position) => language === SPOKEN || (spoken && spoken.includes(language.toLowerCase()))
+    const spoken = speakerLanguage(cue.style, cue.text, meta);
+    return lines.map((language, position) => language === SPOKEN || sameLanguage(spoken, language)
       ? {position, text: cue.text, original: true}
       : {position, text: null, original: false, pending: true});
   }
   const rows = [];
   lines.forEach((language, position) => {
-    if (language === SPOKEN || (entry && entry.language.toLowerCase().includes(language.toLowerCase())))
+    if (language === SPOKEN || (entry && sameLanguage(language, entry.language)))
       rows.push({position, text: cue.text, original: true});
     else if (entry && entry[language]) rows.push({position, text: entry[language], original: false});
   });
@@ -298,28 +317,33 @@ export function cueSourceWords(remap, cue, words) {
   return words.filter(w => lo - 0.05 <= w.start && w.end <= hi + 0.05);
 }
 
-const bare = text => String(text).toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, ' ').trim().split(/\s+/).filter(Boolean).join(' ');
+const bare = text => String(text).toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '');
 
-// Whether two texts read the same words, case and punctuation aside (the
-// desktop's comparison of a fix's words with the transcript's).
+// Whether two texts read the same words, case, punctuation and spaces aside
+// (the desktop's comparison of a fix's words with the transcript's).
 export const sameWords = (a, b) => bare(a) === bare(b);
 
 // `words` ([{word, start, end}]) with each fix applied, in order, as the
 // desktop applies them: the words a fix spans, while they still read its
-// `old`, become its `new` words sharing their time evenly. A word no fix
-// touched is the same object.
-export function replaceWords(words, fixes) {
+// `old`, become its `new` text's words (`speechTokens`, in `locale`)
+// sharing their time by length. A word no fix touched is the same object.
+export function replaceWords(words, fixes, locale) {
   for (const fix of fixes) {
     const inside = [];
     words.forEach((w, i) => {
       if (w.start != null && fix.start - 0.05 <= w.start && (w.end || w.start) <= fix.end + 0.05) inside.push(i);
     });
-    if (!inside.length || !sameWords(inside.map(i => words[i].word).join(' '), fix.old)) continue;
+    if (!inside.length || !sameWords(inside.map(i => words[i].word).join(''), fix.old)) continue;
     const first = inside[0], last = inside[inside.length - 1];
     const start = words[first].start, end = words[last].end || words[last].start;
-    const tokens = String(fix.new).split(/\s+/).filter(Boolean), step = (end - start) / Math.max(1, tokens.length);
-    const fresh = tokens.map((word, k) => ({...words[first], word,
-      start: round3(start + k * step), end: round3(start + (k + 1) * step)}));
+    const tokens = speechTokens(fix.new, locale), length = token => [...token].length;
+    const total = tokens.reduce((sum, token) => sum + length(token), 0), fresh = [];
+    let at = start;
+    for (const word of tokens) {
+      const after = at + (end - start) * length(word) / total;
+      fresh.push({...words[first], word, start: round3(at), end: round3(after)});
+      at = after;
+    }
     words = [...words.slice(0, first), ...fresh, ...words.slice(last + 1)];
   }
   return words;
@@ -327,7 +351,7 @@ export function replaceWords(words, fixes) {
 
 // The caption fixes made so far applied to the transcript (before the asides
 // and empty tokens go). Returns the transcript with its new words.
-export const applyFixes = (transcript, fixes) => ({...transcript, words: replaceWords(transcript.words, fixes)});
+export const applyFixes = (transcript, fixes) => ({...transcript, words: replaceWords(transcript.words, fixes, transcript.language)});
 
 // The words the captions are cut from: the conversation (words said inside
 // an aside left out), each token cleaned as a subtitle reads it (a token

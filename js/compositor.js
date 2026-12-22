@@ -16,7 +16,7 @@
 // desktop draws and this page does not draw yet is named on screen
 // (pending.js), never faked here.
 import {BARS_FADE_S, burnMs, captionBand, captionBottom, cueAt, hexColour, lineSlots, lookOf, onScreen, ownHeight, rowColours,
-        sceneSpans, speechLook, wrapRow} from './captions.js';
+        sceneSpans, speechLook, breakUnits, wrapRow} from './captions.js';
 import {framing, middleBands, outputFaces} from './faces.js';
 import {overlayGeometry} from './geometry.js';
 import {asideCards, blurPlan, labelCards, labelFont, labelSize, manualBlurs, seriesWords, stackedTops} from './labels.js';
@@ -25,6 +25,9 @@ import {borderColour, markLayer} from './marklayer.js';
 import {markZoom} from './marks.js';
 import {STILL_FPS, cssColour, fadeAt, fontFamily, fontString, withVignette} from './paint.js';
 import {MARKS, entryAt, placements} from './placements.js';
+import {speakerLanguage} from './cues.js';
+import {wordGap} from './viewertext.js';
+import {tokenize} from './language.js';
 import {pushAt, pushPlan, zoomedFaces} from './push.js';
 import {Framer, framedAt, viewFrame} from './reframe.js';
 import {uncoveredPieces} from './mezz.js';
@@ -81,7 +84,7 @@ export class Compositor {
     this.fontFaces = [];              // the fonts this instance added to the page
     this.entered = new Set();         // cutaways whose window we are inside
     this.dragBottom = null;           // the caption block's bottom while it is dragged
-    this.slots = 0;                   // the caption lines the block keeps room for (`setCues`)
+    this.captionSlots = 0;            // the caption lines the block keeps room for (`setCues`)
     this.scenes = [];                 // where the speech look's bars stay (`setCues`)
     this.dragged = null;              // {id, fields}: the item dragged on the preview, drawn with these fields
     this.overlay = null;              // (ctx, t): drawn over each preview frame (the selection's handles)
@@ -318,11 +321,11 @@ export class Compositor {
     const {doc} = this;
     // The picture shows only the cues on screen; the height is searched for those not at their look's own.
     cues = this.cues = cues.filter(cue => onScreen(doc, cue));
-    this.slots = lineSlots(doc.metadata.subtitle_lines, cues);
+    this.captionSlots = lineSlots(doc.metadata.subtitle_lines, cues);
     this.scenes = speechLook(this.style.captions).bars ? sceneSpans(doc, this.remap, cues) : [];
     const rows = doc.metadata.subtitle_lines.length;
     const placed = cues.filter(cue => !ownHeight(this.style.captions, cue));
-    this.bottom = doc.captions.auto ? captionBottom(placed, this.zoomed, this.style.captions, rows, this.H) : doc.captions.bottom;
+    this.bottom = doc.caption_height.auto ? captionBottom(placed, this.zoomed, this.style.captions, rows, this.H) : doc.caption_height.bottom;
     this.band = cues.some(cue => cue.rows.length) ? captionBand(this.bottom, rows, this.style.captions.size, this.H) : null;
     this.texts = this.textPlans();
     [this.lastCards, this.cards] = [this.cards, new Map()];
@@ -369,11 +372,11 @@ export class Compositor {
     for (const p of this.placements.filter(p => p.kind === 'text')) {
       const own = drawnItem(this.dragged, p.item), text = own.text || '', style = own.style || 'annotation';
       const last = Math.max(p.start + 0.1, p.end - look.hold_s);
-      const words = style === 'impact' ? text.split(/\s+/).filter(Boolean) : [text];
+      const language = this.doc.metadata.main_locale, words = style === 'impact' ? tokenize(text, language) : [text];
       const step = Math.min(0.3, (last - p.start) / Math.max(1, words.length));
       const stamps = words.map((_, i) => ({start: p.start + i * step, end: i === words.length - 1 ? last : p.start + (i + 1) * step}));
       const seen = this.zoomed.slice(Math.trunc(p.start), Math.trunc(p.end) + 1).flat();
-      const item = {text, style, start_word_index: 0, end_word_index: words.length, avoid: [...captions, ...middleBands(seen)],
+      const item = {text, language, style, start_word_index: 0, end_word_index: words.length, avoid: [...captions, ...middleBands(seen)],
                     ...Object.fromEntries(TEXT_FIELDS.filter(key => key in own).map(key => [key, own[key]]))};
       const key = JSON.stringify([item, stamps]);
       const plan = previous.has(key) ? previous.get(key) : textSteps(item, stamps, null, look, frame, this.fonts);
@@ -755,7 +758,7 @@ export class Compositor {
   }
 
   lookSteps(seg) {
-    const chain = (seg.look || {}).filters ?? (this.doc.metadata.look || {}).filters;
+    const chain = (seg.grade || {}).filters ?? (this.doc.metadata.grade || {}).filters;
     const steps = chain ? this.job.looks[chain] : null;
     return withVignette(steps && this.looks.drawable(steps) ? steps : [], this.job.rules.vignette);
   }
@@ -990,7 +993,7 @@ export class Compositor {
     const {ctx, W, H} = this, cap = lookOf(this.style.captions, shown.cue), name = this.style.fonts.captions;
     const cell = name ? this.job.font_metrics[name] : ARIAL;
     const rows = shown.cue.rows;
-    const slots = Math.max(this.slots, ...rows.map(row => row.position + 1));
+    const slots = Math.max(this.captionSlots, ...rows.map(row => row.position + 1));
     const lines = [];
     for (let position = 0; position < slots; position++) {
       // A line under the top one may have its own size (the look's `bottom_size`).
@@ -998,12 +1001,27 @@ export class Compositor {
       const font = `${shown.cue.style === 'Narrator' && cap.italic_narrator ? 'italic ' : ''}bold ${size * cell.em}px "${this.font('captions')}"`;
       ctx.font = font;
       const gap = ctx.measureText(' ').width, row = rows.find(r => r.position === position);
-      if (!row) { lines.push({row: null, words: [], from: 0, size, font, gap}); continue; }
-      const words = (row.pending ? PENDING : row.text).split(' ')
+      if (!row) { lines.push({row: null, pieces: [], size, font}); continue; }
+      // The words the cue pops when this row carries them (a Japanese text has no spaces to find them by), spaced
+      // in its speaker's language; any other row's text breaks at its own spaces.
+      const popped = !row.pending && row.original && shown.cue.words;
+      const words = (row.pending ? PENDING.split(' ') : popped ? shown.cue.words.map(w => w.text) : row.text.split(' '))
         .map(word => cap.uppercase && !row.pending ? word.toUpperCase() : word);
-      const widths = words.map(word => ctx.measureText(word).width);
-      for (const [from, to] of wrapRow(widths, gap, W - 2 * SIDE_MARGIN))
-        lines.push({row, words: words.slice(from, to), widths: widths.slice(from, to), from, size, font, gap});
+      const locale = popped && speakerLanguage(shown.cue.style, shown.cue.text, this.doc.metadata);
+      const spaced = words.map((word, i) => !popped || (i > 0 && wordGap(words[i - 1], word, locale) === ' '));
+      const units = breakUnits(words, spaced).map(unit => unit.map(piece => ({...piece, width: ctx.measureText(piece.text).width})));
+      const along = unit => unit.reduce((sum, piece, i) => sum + piece.width + (i && piece.space ? gap : 0), 0);
+      for (const [from, to] of wrapRow(units.map(along), units.map(unit => unit[0].space ? gap : 0), W - 2 * SIDE_MARGIN)) {
+        // A piece's own left edge in its line: no space opens a line.
+        let x = 0;
+        const pieces = units.slice(from, to).flat().map((piece, i) => {
+          x += i && piece.space ? gap : 0;
+          const placed = {...piece, x};
+          x += piece.width;
+          return placed;
+        });
+        lines.push({row, pieces, width: x, size, font});
+      }
     }
     const height = ownHeight(this.style.captions, shown.cue) ? cap.bottom : this.dragBottom ?? this.bottom;
     const bottom = H - Math.trunc(H * (1 - height));
@@ -1048,15 +1066,12 @@ export class Compositor {
     ctx.save();
     const layout = this.layoutCaptions(shown), words = [];
     layout.lines.forEach((line, k) => {
-      if (!line.words.length) return;
-      const colours = rowColours(line.row.position, cap);
-      let x = W / 2 - (line.widths.reduce((sum, w) => sum + w, 0) + line.gap * (line.widths.length - 1)) / 2;
-      line.words.forEach((text, i) => {
-        words.push({text, x, y: layout.baseline(k), font: line.font, plain: line.row.pending, outline: colours.outline,
-                    fill: line.row.pending ? '#c8c8c8'
-                      : line.row.original && line.from + i === shown.wordIndex ? colours.pop : colours.fill});
-        x += line.widths[i] + line.gap;
-      });
+      if (!line.pieces.length) return;
+      const colours = rowColours(line.row.position, cap), left = W / 2 - line.width / 2;
+      for (const piece of line.pieces)
+        words.push({text: piece.text, x: left + piece.x, y: layout.baseline(k), font: line.font, plain: line.row.pending,
+                    outline: colours.outline, fill: line.row.pending ? '#c8c8c8'
+                      : line.row.original && piece.word === shown.wordIndex ? colours.pop : colours.fill});
     });
     const bordered = words.filter(word => !word.plain), stroke = cap.stroke > 0;   // a pending row is plain
     ctx.textAlign = 'left';
@@ -1107,7 +1122,7 @@ function bordered(g, image, alpha, overlay) {
 // none) when it is the dragged one.
 const drawnItem = (dragged, item) => dragged && dragged.id === item.id ? {...item, ...dragged.fields} : item;
 // The renderer plays a cutaway as video only when it says so; any other is a still.
-const isVideoCutaway = (kind, item) => kind === 'broll' && item.media === 'video';
+const isVideoCutaway = (kind, item) => kind === 'broll' && item.type === 'video';
 // Where a blur's box is at frame time tf: its second's spot (the first
 // before its run, the last after it).
 const spotAt = (run, tf) => run.spots.find(spot => tf < spot.end) || run.spots[run.spots.length - 1];

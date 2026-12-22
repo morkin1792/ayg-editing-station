@@ -5,6 +5,7 @@
 import {clearSession, loadSession, openJobDir, readJson, removeJobDir, saveSession, sweep} from './store.js';
 import {checkFormat, openJob} from './zipio.js';
 import {checkRenderInputs} from './finalplan.js';
+import {useDesktopWords} from './language.js';
 import {rememberExported} from './ids.js';
 import {same} from './remap.js';
 import {$} from './dom.js';
@@ -31,6 +32,7 @@ async function enterJob(job, dir, saved) {
   const data = {}, doc = saved && saved.doc ? saved.doc : structuredClone(job.doc);
   for (const [name, path] of Object.entries(job.data)) data[name] = await readJson(dir, path);
   checkRenderInputs(job, data, doc);
+  useDesktopWords(data.words);
   Object.assign(state, {job, dir, data, doc,
                         fixes: saved && saved.fixes ? saved.fixes : [], uploads: saved && saved.uploads ? saved.uploads : new Map(),
                         rendered: saved && saved.rendered ? saved.rendered : null, selection: null, range: null, orphans: [], rendering: false});

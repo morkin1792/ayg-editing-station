@@ -52,7 +52,7 @@ export function refreshSummaryWindows(doc) {
   for (const [unit, isLine] of bound) {
     const idx = indexById.get(unit.segment_id);
     if (idx === undefined || remap === null) continue;
-    delete unit.pauses;
+    delete unit.pause_points;
     const seg = timeline[idx], [spanStart, spanEnd] = unit.span, run = continuingPieces(timeline, idx);
     let start = outputAt(idx, spanStart), end, held = 0;
     const pauses = [];
@@ -84,17 +84,15 @@ export function refreshSummaryWindows(doc) {
     // A frame frozen right before the clip opens the line the clip opens with.
     if (spanStart <= seg.source_start + 1e-6 && idx > 0 && timeline[idx - 1].opens === unit.segment_id)
       start = remap.segmentOutputRange(idx - 1)[0];
-    if (pauses.length) unit.pauses = pauses;
-    if (isLine) unit.window = {start: round3(start), end: round3(end)};
-    else { unit.start = round3(start); unit.end = round3(end); }
+    if (pauses.length) unit.pause_points = pauses;
+    unit.window = {start: round3(start), end: round3(end)};
   }
   return doc;
 }
 
 // A vlog's line windows and silences, with what owns each.
 function floating(doc) {
-  return [...(doc.narration || []).filter(unit => unit.window).map(unit => [unit, unit.window]),
-          ...(doc.silences || []).map(silence => [silence, silence])];
+  return [...(doc.narration || []), ...(doc.silences || [])].filter(unit => unit.window).map(unit => [unit, unit.window]);
 }
 
 // Vlog: `seconds` of output inserted at output second `at`: what starts
@@ -118,9 +116,10 @@ export function removeTime(doc, a, b) {
     span.start = round3(start);
     span.end = round3(end);
   }
+  const lines = (doc.narration || []).filter(unit => gone.has(unit));
   if (doc.narration) doc.narration = doc.narration.filter(unit => !gone.has(unit));
   if (doc.silences) doc.silences = doc.silences.filter(silence => !gone.has(silence));
-  return [...gone].filter(owner => 'window' in owner);
+  return lines;
 }
 
 // Lines are stored to the millisecond but a clip's edges after a speed change

@@ -2,6 +2,7 @@
 // rules: what the import would refuse is refused here first, with a
 // sentence the editor reads. Pure: no DOM.
 import {sameWords} from './cues.js';
+import {wordGap} from './viewertext.js';
 import {TRACK, chosenTemplate, isPlaced, unpin} from './textlayout.js';
 
 // A caption look's sizes the import takes, in pixels.
@@ -175,9 +176,12 @@ export function lookRange(key, value) {
   return null;
 }
 
-// A typed caption fix as the desktop keeps it: a dash reads as a space, as it cleans captions, and so does a
-// run of white space (a line break typed in the field: a caption line is one line).
-export const fixText = typed => String(typed).replace(/\s*[—–]\s*/g, ' ').split(/\s+/).filter(Boolean).join(' ');
+// A typed caption fix as the desktop keeps it: a dash reads as a space, as it cleans captions (none between
+// Japanese words, `wordGap`), and a run of white space as one (a line break typed in the field: a caption line
+// is one line).
+export const fixText = typed => String(typed)
+  .replace(/\s*[—–]\s*/g, (dash, at, text) => wordGap(text.slice(0, at), text.slice(at + dash.length), null))
+  .split(/\s+/).filter(Boolean).join(' ');
 
 // Why the footage words under a caption (`words`, [{word}]) cannot read
 // `typed` from now on, or null. The desktop's fix replaces every word in
@@ -186,7 +190,7 @@ export const fixText = typed => String(typed).replace(/\s*[—–]\s*/g, ' ').sp
 // what was typed (the others say why the caption takes no fix).
 export function fixRefusal(words, cueText, typed) {
   if (!words.length) return {text: 'No footage words under this caption.', error: false};
-  if (!sameWords(words.map(w => w.word).join(' '), cueText))
+  if (!sameWords(words.map(w => w.word).join(''), cueText))
     return {text: 'This caption hides some of the words said under it (an aside, or words under the narration): '
       + 'it cannot be fixed here.', error: false};
   if (!fixText(typed)) return {text: 'Not fixed: a caption cannot be empty (cut the footage to drop its words).', error: true};

@@ -232,7 +232,7 @@ function clipHtml({seg, said, endsOnHold, looks, crop, view, hook}) {
     <label>Mirror <input id="clipMirror" type="checkbox"${seg.mirror ? ' checked' : ''}></label>
     ${view ? viewHtml(seg, view) : ''}
     <label>Picture only (its sound lowered, no captions) <input id="clipPictureOnly" type="checkbox"${seg.picture_only ? ' checked' : ''}></label>
-    <label>Look ${select('clipLook', looks, seg.look ? seg.look.name : '', `${(seg.look || {}).name} (as exported)`)}</label>
+    <label>Look ${select('clipLook', looks, seg.grade ? seg.grade.name : '', `${(seg.grade || {}).name} (as exported)`)}</label>
     ${crop ? cropHtml(crop) : ''}
     <div class="row">${endsOnHold ? '<span class="fine">It ends on a hold: select the hold to change it.</span>'
       : '<input id="holdSeconds" type="number" min="0.2" max="10" step="0.1" value="1.0" aria-label="Hold seconds"> <button id="holdBtn">Hold its last frame</button>'}</div>
@@ -357,7 +357,7 @@ function cutawayHtml(model) {
   return `<h3>Cutaway ${esc(item.id)}</h3>
     ${item.path ? '' : `<p class="fine">A new cutaway is sourced at Produce ${SOURCING}.</p>`}
     ${timingHtml(model)}
-    ${item.media === 'video' ? '' : fileHtml}
+    ${item.type === 'video' ? '' : fileHtml}
     <div class="row"><button id="anotherBtn">Another cutaway (sourced at Produce)</button> <button id="removeItemBtn">Remove</button></div>`;
 }
 
@@ -550,14 +550,14 @@ function labelsHtml({words, top, colour, tapes, stickers}) {
     <div class="row"><button id="resetLabelsBtn">Back to the language's words and place</button></div>`;
 }
 
-function captionsHtml({cue, look, stickers, lines, font, fonts, height, sound}) {
+function captionsHtml({cue, look, stickers, lines, names, font, fonts, height, sound}) {
   const creator = cue && cue.style === 'Creator';
   // Each line a translation fills: its own field (one waiting for Produce has nothing to fix yet).
   const translated = !cue ? '' : cue.rows.filter(row => !row.original).map(({position, text}) => text === null
-    ? `<p class="fine">The ${esc(lines[position])} line is translated at Produce.</p>`
-    : `<label for="translationText${position}">The ${esc(lines[position])} line</label>
+    ? `<p class="fine">The ${esc(names[lines[position]])} line is translated at Produce.</p>`
+    : `<label for="translationText${position}">The ${esc(names[lines[position]])} line</label>
         <textarea id="translationText${position}">${esc(text)}</textarea>
-        <div class="row"><button id="translationBtn${position}">Fix the ${esc(lines[position])} line</button></div>`).join('');
+        <div class="row"><button id="translationBtn${position}">Fix the ${esc(names[lines[position]])} line</button></div>`).join('');
   const words = !cue ? '<p class="fine">No caption at the playhead.</p>'
     : `<label for="fixText">${creator ? 'Said on camera' : "The narrator's words"}</label>
         <textarea id="fixText">${esc(cue.text)}</textarea>

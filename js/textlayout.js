@@ -7,6 +7,7 @@
 // {advance(font, size, word), ascent(font, size), covers(font, text)}
 // (a canvas in the page, the desktop's numbers in the tests). Pure: no DOM.
 import {roundHalfEven} from './remap.js';
+import {applyKinsoku, joiner, languageCode, tokenize} from './language.js';
 import {CLOSE_QUOTES, SPACE, cleanViewerText, trimmed} from './viewertext.js';
 
 const POSITIONS = ['top', 'center', 'bottom'];
@@ -92,36 +93,39 @@ export function glyphBox({upm, outlines}, px, ch) {
                 Math.ceil(box[2] * px / upm), Math.ceil(-box[1] * px / upm)] : null;
 }
 
-// Greedy wrap; a line never ends on a bare number when the word it counts
-// starts the next one, if the two fit on one line.
-function greedyLines(tokens, measure, maxWidth) {
-  const lines = [];
+// Greedy wrap of `locale`'s words (joined with no space in Japanese); a
+// line never ends on a bare number when the word it counts starts the next
+// one, if the two fit on one line; Japanese lines keep the line rules
+// (kinsoku).
+function greedyLines(tokens, measure, maxWidth, locale) {
+  const lines = [], join = line => trimmed(line.join(joiner(locale)));
   let current = [];
   for (const token of tokens) {
     const candidate = [...current, token];
-    if (current.length && measure(candidate.join(' ')) > maxWidth) {
+    if (current.length && measure(join(candidate)) > maxWidth) {
       const last = current[current.length - 1];
       const carried = current.length > 1 && NUMBER_TOKEN.test(last)
-        && measure([last, token].join(' ')) <= maxWidth ? [current.pop()] : [];
+        && measure(join([last, token])) <= maxWidth ? [current.pop()] : [];
       lines.push(current);
       current = [...carried, token];
     } else current = candidate;
   }
   if (current.length) lines.push(current);
-  return lines.filter(line => line.length);
+  const kept = lines.filter(line => line.length);
+  return languageCode(locale) === 'ja' ? applyKinsoku(kept, measure, maxWidth) : kept;
 }
 
 // As few lines as greedy wrapping makes, evened out: the narrowest width
 // that still makes no more lines, found by halving.
-function wrapTokenLines(tokens, measure, maxWidth) {
-  let lines = greedyLines(tokens, measure, maxWidth);
+function wrapTokenLines(tokens, measure, maxWidth, locale) {
+  let lines = greedyLines(tokens, measure, maxWidth, locale);
   if (lines.length > 1) {
     let lo = 0, hi = maxWidth;
     for (let i = 0; i < 16; i++) {
       const mid = (lo + hi) / 2;
-      if (greedyLines(tokens, measure, mid).length <= lines.length) hi = mid; else lo = mid;
+      if (greedyLines(tokens, measure, mid, locale).length <= lines.length) hi = mid; else lo = mid;
     }
-    lines = greedyLines(tokens, measure, hi);
+    lines = greedyLines(tokens, measure, hi, locale);
   }
   return lines;
 }
@@ -207,7 +211,8 @@ const stripQuotes = text => text.replace(/^["'“”‘’ ]+|["'“”‘’ ]+
 // characters its font cannot draw (they are dropped); a text that loses
 // every character to them shows nothing and is {look: null, steps: null,
 // absent}, so the caller can still name them. `item` carries the
-// text, style, the room to keep clear (`avoid`), the word range of
+// text, its `language` (the project's `metadata.main_locale`: a Japanese text
+// is cut into its words and wraps with no space between them), style, the room to keep clear (`avoid`), the word range of
 // `stamps` ([{start, end}]) it spans, and its own look when it has one:
 // `size`, `position` (a band or {x, y}), `font` (one of the look's by
 // name), `colour` (a classic text's letters, a template's accent),
@@ -252,9 +257,9 @@ export function textSteps(item, stamps, displayEnd, look, frame, fonts) {
   const boxed = !!look.box.colour && !template && (style !== 'impact' || !!item.boxed);
   if (boxed) edge = Math.max(edge, haloW + Math.ceil(BOX_REACH * size));
   if (Object.hasOwn(REACH, template)) edge = Math.max(edge, haloW + Math.ceil(REACH[template] * size));
-  // A line wider than the safe width (one long word, a Japanese sentence:
-  // neither wraps) keeps inside the frame by its halo instead, from the
-  // left when even that cannot fit.
+  // A line wider than the safe width (one long word: it cannot wrap) keeps
+  // inside the frame by its halo instead, from the left when even that
+  // cannot fit.
   const centredX = line => {
     const padded = measure(line, true), margin = padded > W - 2 * edge ? haloW : edge;
     const centre = isPlaced(position) ? roundHalfEven(position.x * W - measure(line) / 2) : Math.floor((W - measure(line)) / 2);
@@ -264,7 +269,8 @@ export function textSteps(item, stamps, displayEnd, look, frame, fonts) {
   const holdEnd = displayEnd == null ? endTime + look.hold_s : Number(displayEnd);
   if (holdEnd <= startTime) return null;
   const lineWidth = candidate => [...candidate].length > look.max_line_chars ? Infinity : measure(candidate, true);
-  const tokens = words(text);
+  const locale = item.language, join = line => trimmed(line.join(joiner(locale)));
+  const tokens = tokenize(text, locale);
   const spans = [];
   for (let at = 0, i = 0; i < tokens.length; i++) {
     at = text.indexOf(tokens[i], at);
@@ -272,11 +278,11 @@ export function textSteps(item, stamps, displayEnd, look, frame, fonts) {
   }
   const keys = spans.map(([a, b], i) => starred.some(([s, e]) => a < e && b > s) ? i : -1).filter(i => i >= 0);
   const ascent = Math.max(1, fonts.ascent(font, size));
-  const tokenLines = wrapTokenLines(tokens, lineWidth, Math.max(1, W - 2 * edge));
+  const tokenLines = wrapTokenLines(tokens, lineWidth, Math.max(1, W - 2 * edge), locale);
   // A text's own colour: a classic text's letters, a template's accent; only a template turns.
   // `share`: the size it is laid out at, a share of the height.
   const out = {style, font, size, share, lineH, ascent, haloW, innerW, template, keys, place, placed: isPlaced(position),
-               boxed, joiner: ' ', tokenLines, colour: item.colour || look.colour,
+               boxed, joiner: joiner(locale), tokenLines, colour: item.colour || look.colour,
                accent: template && item.colour ? item.colour : null, tilt: template ? Number(item.tilt || 0) : 0,
                halo: look.halo, strokeColour: look.stroke.colour,
                glowColour: look.glow_colour, box: look.box,
@@ -284,7 +290,7 @@ export function textSteps(item, stamps, displayEnd, look, frame, fonts) {
                paper: look.paper, tapes: look.note.tapes, highlighter: look.note.highlighter, letters: look.letters,
                // a die-cut sticker's style, its letters' spacing (px) and its quote mark's font
                stickers: look.stickers ?? null, track, markFont: look.template_fonts[QUOTE_MARK_FONT] || font};
-  const lines = tokenLines.map(line => line.join(' '));
+  const lines = tokenLines.map(join);
   const top = blockTop(position, style, lineH * lines.length, lineH, H, look, avoid);
   const baselines = count => Array.from({length: count}, (_, i) => top + i * lineH + ascent);
   // Every line's x, the words not yet shown too: a text cut short by the next one never shows them all.
@@ -304,7 +310,7 @@ export function textSteps(item, stamps, displayEnd, look, frame, fonts) {
     const shownLines = [];
     let left = step + 1;
     for (const line of tokenLines) {
-      if (left > 0) shownLines.push(line.slice(0, left).join(' '));
+      if (left > 0) shownLines.push(join(line.slice(0, left)));
       left -= line.length;
     }
     steps.push({lines: shownLines, xs: lineX.slice(0, shownLines.length), ys: baselines(shownLines.length), top,

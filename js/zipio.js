@@ -1,9 +1,9 @@
-// Job zips in, return zips out (formats: editing-job/13, editing-return/3).
+// Job zips in, return zips out (formats: editing-job/14, editing-return/4).
 import {openJobDir, readFile, removeJobDir, writeFile} from './store.js';
 import {sha256Hex, usedUploads} from './uploads.js';
 import {FINAL_FILE} from './render.js';
 
-const JOB_FORMAT = 'editing-job/13', RETURN_FORMAT = 'editing-return/3';
+const JOB_FORMAT = 'editing-job/14', RETURN_FORMAT = 'editing-return/4';
 const zip = globalThis.zip;
 
 const version = format => parseInt(String(format).split('/')[1], 10);
@@ -19,7 +19,7 @@ export function checkFormat(job) {
   if (!Array.isArray((job.rules || {}).picture_positions))
     throw new Error('This job does not name the corners its pictures may take. Ask for it to be exported again.');
   const isMap = value => !!value && typeof value === 'object' && !Array.isArray(value);
-  if (!isMap(job.looks) || !isMap(job.doc && job.doc.metadata && job.doc.metadata.style && job.doc.metadata.style.looks))
+  if (!isMap(job.looks) || !isMap(job.doc && job.doc.metadata && job.doc.metadata.style && job.doc.metadata.style.grades))
     throw new Error('This job does not carry its looks (the colour presets). Ask for it to be exported again.');
 }
 

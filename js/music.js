@@ -32,7 +32,7 @@ export function planMusicSections(timeline, maxS, minS) {
 const span = (start, end) => `${round3(start)}|${round3(end)}`;
 
 export function replanMusic(doc, rules) {
-  if ([undefined, null, 'None', 'No music'].includes(doc.metadata.music_service)) return doc;
+  if (!doc.metadata.music_service) return doc;
   const previous = new Map((doc.music || []).map(m => [span(m.start, m.end), m]));
   const sections = planMusicSections(doc.timeline, rules.music_section_max_s, rules.music_section_min_s);
   const kept = sections.map(([s, e]) => previous.get(span(s, e)) || null);
