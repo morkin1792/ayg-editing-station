@@ -205,7 +205,7 @@ export function setBase(doc, key, value) {
 
 // Voice cleaning at Produce: a method, or null for off (the key is absent).
 export function setClean(doc, method) {
-  if (method !== null && !CLEAN_METHODS.includes(method)) throw new EditError('Cleaned voices are off, denoise or isolate_guarded.');
+  if (method !== null && !CLEAN_METHODS.includes(method)) throw new EditError('Cleaned voices are off, denoise, deepfilter_full or isolate_guarded.');
   if (method === null) delete doc.metadata.clean_voices;
   else doc.metadata.clean_voices = method;
 }

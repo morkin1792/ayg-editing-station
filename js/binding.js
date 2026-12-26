@@ -106,12 +106,13 @@ export function insertTime(doc, at, seconds) {
 
 // Vlog: output seconds [a, b) removed. What follows moves back, what runs
 // across an edge is cut there, a line or silence inside the stretch goes
-// (it was about what is gone). Returns the lines that went (the caller
-// takes along what was anchored or pinned to them).
-export function removeTime(doc, a, b) {
-  const cut = b - a, map = (t, slack = 0) => t <= a ? t : t >= b - slack ? t - cut : a, gone = new Set();
+// (it was about what is gone). A time up to `slack` short of b counts as
+// after it (stored to the millisecond, it may fall just short). Returns the
+// lines that went (the caller takes along what was anchored or pinned to them).
+export function removeTime(doc, a, b, slack = 1e-3) {
+  const cut = b - a, map = t => t <= a ? t : t >= b - slack ? t - cut : a, gone = new Set();
   for (const [owner, span] of floating(doc)) {
-    const start = map(span.start), end = map(span.end, 1e-3);   // an end stored to the millisecond may fall just short of b
+    const start = map(span.start), end = map(span.end);
     if (end - start < 0.05 && span.end > a && span.start < b) { gone.add(owner); continue; }
     span.start = round3(start);
     span.end = round3(end);

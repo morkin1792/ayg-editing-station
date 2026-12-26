@@ -100,13 +100,16 @@ function musicSection(item, source, ride, rules) {
 // (the editor's and the planned ones), and where a clip is kept for its picture alone (the dip stays inside
 // that clip, except at the video's own edges, where there is no line to keep). A project with its own level for
 // those clips (`picture_db`) and a scene fade (`scene_fade_s`) lowers them from their first sample to their last:
-// the clips beside them fade in and out over that long (`quietFade`).
+// the clips beside them fade in and out over that long (`quietFade`), and the last one goes out where the cut's
+// sound ends (a frame held after it is silent).
 function originalDips(doc, rules, pictureOnlyDb, end) {
   const edge = rules.quiet_fade_s, meta = doc.metadata.original_audio || {}, level = meta.picture_db ?? pictureOnlyDb;
+  const held = doc.timeline.slice(doc.timeline.findLastIndex(seg => !isHold(seg)) + 1).reduce((sum, seg) => sum + seg.duration, 0);
+  const spans = pictureOnlySpans(doc.timeline);
   return {narration: unitWindows(doc, rules),
           envelope: doc.audio.envelope.filter(w => !w.off).map(w => [w.start, w.end, w.db]),
-          quiet: pictureOnlySpans(doc.timeline).map(([a, b]) => meta.scene_fade_s ? [a, b, level]
-            : [a + edge * (a > 0), b - edge * (b < end), level])};
+          quiet: meta.scene_fade_s ? [...spans, [end - held, end]].map(([a, b]) => [a, b, level])
+            : spans.map(([a, b]) => [a + edge * (a > 0), b - edge * (b < end), level])};
 }
 
 // Each layer carries `lead`, the seconds the engine schedules it earlier so the page's limiters (5 ms each) line

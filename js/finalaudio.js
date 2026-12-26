@@ -28,9 +28,10 @@ export function chunks(duration, size = CHUNK_S) {
 // before the fade, which is no part of the levelling; the fade could hide a peak in the first 20 ms).
 const forMeasuring = mix => ({...mix, sfx: [], levelled_fade: 0});
 
-// The gain (dB) that brings a mix measured at `integrated` LUFS to `target`, within the lift's range; none without a target.
+// The gain (dB) that brings a mix measured at `integrated` LUFS to `target`, within the lift's range; none without a
+// target, or for silence, which has no loudness.
 export const liftFor = (target, integrated) =>
-  target === null ? 0 : Math.max(-MAX_LIFT_DB, Math.min(MAX_LIFT_DB, target - integrated));
+  target === null || integrated === -Infinity ? 0 : Math.max(-MAX_LIFT_DB, Math.min(MAX_LIFT_DB, target - integrated));
 
 // [a, b) of the mix, rendered from LEAD_S earlier so the limiters have settled by `a`.
 async function chunk(plan, sources, a, b, rate) {

@@ -130,8 +130,8 @@ export function pendingLine(pending, doc) {
   if (p.reactionTranslations) paid.push(count(p.reactionTranslations, 'reaction translation'));
   if (p.screenCheck) paid.push('screen check');
   if (p.voiceCleaning) {
-    if (doc.metadata.clean_voices === 'denoise') free.push('voice cleaning');
-    else paid.push(`voice cleaning (isolating about ${p.cleanMinutes} min of sound, priced there)`);
+    if (doc.metadata.clean_voices === 'isolate_guarded') paid.push(`voice cleaning (isolating about ${p.cleanMinutes} min of sound, priced there)`);
+    else free.push('voice cleaning');
   }
   if (!free.length && !paid.length) return '';
   return 'Redone at Produce.' + (free.length ? ` Free, on this machine: ${free.join(', ')}.` : '')

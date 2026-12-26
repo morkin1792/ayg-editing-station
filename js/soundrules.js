@@ -21,16 +21,18 @@ const bisectRight = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { con
 export const db = x => 10 ** (x / 20);
 
 // The duck as ffmpeg's piecewise expression is evaluated: max(floor, 1 - sum((1 - lin) * up * down)),
-// `up` the dip before a window (fade), `down` the rise after it (release).
+// `up` the dip before a window (fade), `down` the rise after it (release). A window may also turn a sound up (a
+// scene's level): of those the louder one counts, so two side by side are no louder where they meet.
 export function duckGain(windows, fade, release, t) {
   if (!windows.length) return 1;
   const f = Math.max(fade, 0.01), r = Math.max(release ?? fade, 0.01);
-  // A window may also turn a sound up (a scene's level): the floor never above unity.
   const floor = Math.min(1, ...windows.map(([, , level]) => db(level)));
-  let sum = 0;
-  for (const [start, end, level] of windows)
-    sum += (1 - db(level)) * clamp01((t - (start - f)) / f) * clamp01((end + r - t) / r);
-  return Math.max(floor, 1 - sum);
+  let sum = 0, lift = 0;
+  for (const [start, end, level] of windows) {
+    const change = (1 - db(level)) * clamp01((t - (start - f)) / f) * clamp01((end + r - t) / r);
+    if (change > 0) sum += change; else lift = Math.min(lift, change);
+  }
+  return Math.max(floor, 1 - sum - lift);
 }
 
 // The gain at every sample of [from, to): what the engine hands an audio parameter as one curve.
@@ -168,7 +170,8 @@ export function momentSpans(timeline) {
 export const narrationTarget = (masterI, rules) => Math.min(-12, Math.max(-30, masterI + rules.narration.gain_over_original_db));
 
 // [start, end, dB]: each scene brought to `under` dB below the narrator's target, its own ups and downs kept,
-// within `scene.level_db`; its loudness read off the master's seconds, put on the LUFS scale by the master's own.
+// within `scene.level_db`; its loudness read off the master's seconds that lie whole inside it (one it shares with a
+// neighbour holds that one's sound too, and is read only when those are silent), put on the LUFS scale by the master's own.
 export function sceneLevels(spans, levels, masterI, under, rules) {
   const {level_db: [lo, hi], silent_db: silent} = rules.scene;
   const heard = levels.filter(l => l > silent);
@@ -176,7 +179,8 @@ export function sceneLevels(spans, levels, masterI, under, rules) {
   const energy = dbs => 10 * Math.log10(dbs.reduce((sum, l) => sum + 10 ** (l / 10), 0) / dbs.length);
   const offset = masterI - energy(heard), target = narrationTarget(masterI, rules) - under, out = [];
   for (const [start, end] of spans) {
-    const seconds = levels.slice(Math.trunc(start), Math.max(Math.trunc(start) + 1, Math.ceil(end))).filter(l => l > silent);
+    const inside = levels.slice(Math.ceil(start), Math.floor(end));
+    const seconds = (inside.some(l => l > silent) ? inside : levels.slice(Math.trunc(start), Math.ceil(end))).filter(l => l > silent);
     if (!seconds.length) continue;
     const gain = Math.min(Math.max(target - energy(seconds) - offset, lo), hi);
     if (Math.abs(gain) >= 0.5) out.push([start, end, gain]);

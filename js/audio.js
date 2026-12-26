@@ -228,6 +228,7 @@ export function tuneChain(chain, plan) {
 // ---- decoding ---
 let decoder = null;
 const decode = bytes => (decoder = decoder || new OfflineAudioContext(2, 1, OFFLINE_RATE)).decodeAudioData(bytes);
+const channelsOf = buffer => Array.from({length: buffer.numberOfChannels}, (_, c) => buffer.getChannelData(c));
 
 // Where the job keeps a sound a plan names: its asset, the kit's or the fit's file, or an upload.
 export function fileLocation(job, file) {
@@ -239,7 +240,7 @@ export function fileLocation(job, file) {
 async function decodeBytes(bytes, name, onFail) {
   const wav = /\.wav$/i.test(name) && wavProblem(bytes) === null;
   const buffer = await decode(bytes.buffer).catch(() => { throw new Error(onFail); });
-  return {buffer, peak: wav ? peakOffset(buffer.getChannelData(0), buffer.sampleRate) : 0};
+  return {buffer, peak: wav ? peakOffset(channelsOf(buffer), buffer.sampleRate) : 0};
 }
 
 async function decodeFile(job, dir, file) {
@@ -298,7 +299,7 @@ export async function decodePlanFiles(job, dir, plan, {music = false, into = new
 export async function decodeProducedMix(job, dir) {
   const bytes = await (await readFile(dir, job.mix)).arrayBuffer();
   const buffer = await decode(bytes).catch(() => { throw new Error('This browser cannot decode the produced mix.'); });
-  return {channels: Array.from({length: buffer.numberOfChannels}, (_, c) => buffer.getChannelData(c).slice()), rate: buffer.sampleRate};
+  return {channels: channelsOf(buffer).map(data => data.slice()), rate: buffer.sampleRate};
 }
 
 // The proxy file's own sound decoded at a low rate, for the offline check (the caller has checked its size).
@@ -316,7 +317,7 @@ export function toBuffer(channels, rate) {
 
 // Samples [first, last) of `buffer` at `rate` times the speed, the pitch kept: the way the final changes a speed.
 export function stretched(buffer, first, last, rate) {
-  const channels = Array.from({length: buffer.numberOfChannels}, (_, c) => buffer.getChannelData(c).subarray(first, last));
+  const channels = channelsOf(buffer).map(data => data.subarray(first, last));
   return toBuffer(stretch(channels, rate), buffer.sampleRate);
 }
 

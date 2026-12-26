@@ -4,14 +4,15 @@
 // start nor its `until`, unless the cues start together (then they stack).
 // With the "pop" animation a cue with words and an original row pops its
 // words and holds the last one; any other cue (and every cue under "none")
-// is static and leaves at its end. The burn goes through a subtitle file:
+// is static and leaves at its end, or with its scene's picture (`scene_end`)
+// when it runs that far. The burn goes through a subtitle file:
 // its times are whole centiseconds (`fileMs`), and each frame is drawn at
 // its start in whole milliseconds (`burnMs`).
 // The module also places the caption block: the band it fills and the one
 // height it sits at, clear of the faces.
 
 import {covers} from './faces.js';
-import {isHold, round3, roundHalfEven} from './remap.js';
+import {isHold, pictureEdge, round3, roundHalfEven} from './remap.js';
 import {ANIMATIONS} from './rules.js';
 import {NEVER_ENDS_A_LINE, NEVER_STARTS_A_LINE} from './language.js';
 import {isCjk} from './viewertext.js';
@@ -56,7 +57,7 @@ export function cueAt(cues, ms, animation) {
     const pops = mode === 'pop' && cue.words && cue.words.length && cue.rows.some(row => row.original);
     const lines = pops
       ? cue.words.map((word, k) => [word.start, k + 1 < cue.words.length ? cue.words[k + 1].start : word.end + LAST_WORD_HOLD_S, k])
-      : [[cue.start, cue.end, -1]];
+      : [[cue.start, cue.scene_end ?? cue.end, -1]];
     for (const [start, end, wordIndex] of lines) {
       const until = limit === null ? end : Math.min(end, limit);
       if (pops && until - start < SHORTEST_WORD_S) continue;
@@ -79,21 +80,24 @@ export const BARS_FADE_S = 0.2;
 // desktop's `scene_spans`): each clip of the cut that is heard (not kept for
 // its picture, not a held frame) and shows a cue of the footage's own
 // speech, clips that follow one another as one. An edge that is a cut takes
-// the bars with it; only where the picture plays on do they fade. `remap` is
+// the bars with it, a jump in the footage or a shot change of its own
+// (`cuts`, collection seconds); only where the picture plays on do they
+// fade. Each edge as the subtitle file needs it (`pictureEdge`). `remap` is
 // the timeline's TimeRemap.
-const flows = (a, b) => !isHold(a) && !isHold(b) && Math.abs(Number(a.source_end) - Number(b.source_start)) < 0.05;
-export function sceneSpans(doc, remap, cues) {
+const flows = (a, b, cuts) => !isHold(a) && !isHold(b) && Math.abs(Number(a.source_end) - Number(b.source_start)) < 0.05
+  && cuts.every(t => Math.abs(t - Number(b.source_start)) >= 0.05);
+export function sceneSpans(doc, remap, cues, cuts, fps) {
   const spans = [], timeline = doc.timeline;
   timeline.forEach((seg, i) => {
     if (isHold(seg) || seg.picture_only) return;
     const [lo, hi] = remap.segmentOutputRange(i);
     if (!cues.some(c => c.style === 'Creator' && onScreen(doc, c) && lo <= (c.start + c.end) / 2 && (c.start + c.end) / 2 < hi)) return;
-    const fadeIn = i > 0 && flows(timeline[i - 1], seg), fadeOut = i + 1 < timeline.length && flows(seg, timeline[i + 1]);
+    const fadeIn = i > 0 && flows(timeline[i - 1], seg, cuts), fadeOut = i + 1 < timeline.length && flows(seg, timeline[i + 1], cuts);
     const last = spans[spans.length - 1];
     if (last && Math.abs(last[1] - lo) < 1e-6) { last[1] = hi; last[3] = fadeOut; }
     else spans.push([lo, hi, fadeIn, fadeOut]);
   });
-  return spans;
+  return spans.map(([lo, hi, ...fades]) => [pictureEdge(lo, fps), pictureEdge(hi, fps), ...fades]);
 }
 // How many caption lines the block keeps room for (the desktop's rule): the
 // project's, less the line of what is heard when no cue shows one.

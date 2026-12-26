@@ -4,7 +4,7 @@
 // messages name items by id, never by position, and the desktop's check
 // compares its warnings by item as well (not by index), so an edit that
 // renumbers items neither hides an old warning nor makes it new. Pure: no DOM.
-import {TimeRemap, TimelineError, isHold} from './remap.js';
+import {MIN_PIECE_S, TimeRemap, TimelineError, isHold} from './remap.js';
 import {continuingPieces} from './binding.js';
 
 const TOLERANCE = 0.5;          // container rounding, as the desktop allows
@@ -30,10 +30,6 @@ function lintWarnings(doc, footageDuration) {
     }
     plain.set(seg.id, i);
     if (seg.source_end > footageDuration + TOLERANCE) warnings.push(`clip ${seg.id} runs past the footage`);
-    const band = seg.elastic, length = seg.source_end - seg.source_start;
-    if (band && band.min != null && band.max != null
-        && (band.min > band.max || length < band.min - 1e-6 || length > band.max + 1e-6))
-      warnings.push(`clip ${seg.id} is outside its elastic band`);
   });
   for (const unit of doc.narration || []) {
     if (!('segment_id' in unit)) continue;
@@ -42,9 +38,10 @@ function lintWarnings(doc, footageDuration) {
       warnings.push(`line ${unit.id} is bound to ${unit.segment_id}, which is gone`);
       continue;
     }
-    // A line may run on into the pieces that play its clip's footage on.
+    // A line may run on into the pieces that play its clip's footage on, and
+    // start a sliver before the clip (it plays from the clip's start).
     const seg = timeline[index], run = continuingPieces(timeline, index), reach = timeline[run[run.length - 1]].source_end;
-    if (!(Array.isArray(span) && span.length === 2 && seg.source_start - 1e-6 <= span[0] && span[0] < span[1]
+    if (!(Array.isArray(span) && span.length === 2 && seg.source_start - MIN_PIECE_S <= span[0] && span[0] < span[1]
           && span[1] <= reach + 1e-6))
       warnings.push(`line ${unit.id} no longer fits inside clip ${seg.id}`);
   }

@@ -7,8 +7,8 @@
 // edit that breaks the footage a line runs on over ends the line where it
 // stops, a vlog's lines move with the time an edit inserts or removes
 // before them, a hand-cut clip loses its elastic band. Pure: no DOM.
-import {TimeRemap, isHold, round3, same} from './remap.js';
-import {clampBoundSpans, insertTime, isBound, moveTime, refreshSummaryWindows, removeTime, scaleTime} from './binding.js';
+import {MIN_PIECE_S, TimeRemap, isHold, round3, same} from './remap.js';
+import {clampBoundSpans, continuingPieces, insertTime, isBound, moveTime, refreshSummaryWindows, removeTime, scaleTime} from './binding.js';
 import {endsSentence} from './cues.js';
 import {freshId, takenIds} from './ids.js';
 import {itemNoun, tailEnd} from './snap.js';
@@ -599,19 +599,51 @@ export function deleteClip(doc, index) {
   return doc;
 }
 
+// Ends the clip at `index` at collection second `end`; the frame held at its
+// end moves as far, or the picture would jump into the hold.
+function moveEnd(timeline, index, end) {
+  const seg = timeline[index], hold = timeline[index + 1], moved = end - seg.source_end;
+  seg.source_end = round3(end);
+  if (hold && isHold(hold) && hold.holds === seg.id)
+    hold.freeze_at = round3(Math.min(seg.source_end, Math.max(seg.source_start, hold.freeze_at + moved)));
+}
+
+// The bound lines and quiet stretches that end where the clip at `index`
+// does: a frame held at its end is theirs.
+function endingWith(doc, index) {
+  const timeline = doc.timeline, end = timeline[index].source_end;
+  return [...(doc.narration || []), ...(doc.silences || [])].filter(unit => {
+    const clip = unit.segment_id ? timeline.findIndex(seg => seg.id === unit.segment_id) : -1;
+    return clip >= 0 && Math.abs(unit.span[1] - end) < 1e-3 && continuingPieces(timeline, clip).includes(index);
+  });
+}
+
+// What the desktop held under a line its clip was too short for goes: its own
+// picture played back and forth, or the seconds it added to another hold.
+function releaseHold(doc, index) {
+  const hold = doc.timeline[index];
+  if ('own_duration' in hold) {
+    hold.duration = hold.own_duration;
+    delete hold.own_duration;
+  } else if (hold.role === 'hold' && hold.motion === 'boomerang') removeHold(doc, index);
+}
+
 export function trimClip(doc, index, start, end, footageDuration) {
   const seg = clipAt(doc, index, 'trimmed');
   start = round3(Math.max(0, start));
   end = round3(Math.min(footageDuration, end));
   if (end - start < CLIP_MIN_S) throw new EditError(`A clip lasts at least ${CLIP_MIN_S} s.`);
   const vlog = !isBound(doc), rate = Number(seg.rate ?? 1), [o0, o1] = outRange(doc, index);
-  const head = (seg.source_start - start) / rate, tail = (end - seg.source_end) / rate, oldStart = seg.source_start, oldEnd = seg.source_end;
+  const head = (seg.source_start - start) / rate, tail = (end - seg.source_end) / rate, oldStart = seg.source_start;
+  const longer = end > seg.source_end + 1e-3;
+  const along = doc.timeline[index + 1]?.holds === seg.id || !longer ? endingWith(doc, index) : [];
   seg.source_start = start;
-  seg.source_end = end;
+  moveEnd(doc.timeline, index, end);
+  // A line that ended with the clip ends with it still, at a later end only when it ran on through a
+  // frame held there: the footage shown now takes the place of what was held for it.
+  for (const unit of along) unit.span = [unit.span[0], end];
+  if (longer && along.length) releaseHold(doc, index + 1);
   delete seg.elastic;
-  const hold = doc.timeline[index + 1];
-  if (hold && hold.holds === seg.id)       // its hold keeps freezing the same moment before the end
-    hold.freeze_at = round3(Math.min(end, Math.max(start, hold.freeze_at + end - oldEnd)));
   if (start !== oldStart)          // a line starting before the new start starts there...
     for (const unit of boundTo(doc, seg.id)) unit.span = [Math.max(unit.span[0], start), unit.span[1]];
   clampBoundSpans(doc);           // ...and one running past where its footage stops now ends there
@@ -836,6 +868,7 @@ export function setHold(doc, index, fields) {
   if (seconds !== null) {
     resized(doc, outRange(doc, index)[0], hold.duration, seconds);
     hold.duration = seconds;
+    delete hold.own_duration;       // its own from now on, whatever a line's take had added
   }
   if (at !== null) {
     hold.freeze_at = at;
@@ -849,28 +882,48 @@ export function setHold(doc, index, fields) {
 // stored (a missing field is not its explicit default: no rate is not rate 1).
 const playing = seg => ['rate', 'rotate', 'mirror', 'picture_only', 'grade', 'zoom', 'at'].map(key => seg[key] ?? null);
 
+// Whether `hold` is what split `tail` off `head`, by the desktop's rule:
+// an opener, a mid-line freeze its line plays on over, or the narration's
+// shot played back and forth under a line that ended inside the clip (its
+// tail is named after the head). A hold of a clip's end split nothing.
+const splitBy = (hold, head, tail) => hold.opens === tail.id || (hold.holds === head.id
+  && (['freeze', 'pause'].includes(hold.role) || (hold.motion === 'boomerang' && String(tail.id).startsWith(`${head.id}.`))));
+
+// How far from the hold at `index` a vlog's line it was made for may end, in
+// output seconds: the desktop puts a hold a sliver (MIN_PIECE_S) of footage
+// from a clip's edge at that edge, and a slowed clip plays it for longer.
+const sliverBeside = (timeline, index) => MIN_PIECE_S / Math.min(1,
+  ...[timeline.slice(0, index).reverse(), timeline.slice(index + 1)].map(side => side.find(plain)?.rate ?? 1)) + 1e-6;
+
 export function removeHold(doc, index) {
   const hold = doc.timeline[index];
   if (!hold || plain(hold)) throw new EditError('That is not a hold.');
-  const [start, end] = outRange(doc, index);
+  const [start, end] = outRange(doc, index), sliver = sliverBeside(doc.timeline, index);
   doc.timeline.splice(index, 1);
   for (const item of doc.overlays || []) if (item.hold === hold.id) { delete item.hold; delete item.pause; }   // no pause asked again
   dropNotes(doc, new Set([hold.id]));
   if (!isBound(doc)) {
-    takeAlong(doc, removeTime(doc, start, end));
+    takeAlong(doc, removeTime(doc, start, end, sliver));
     return doc;
   }
-  // A freeze that split a clip (an opener, or a mid-line freeze its line plays on over; a hold the editor added never split it): the two parts join again, by the desktop's
-  // own rule, when the tail's footage starts within a millisecond of the
-  // head's end (wherever the hold's frame was re-picked since) and both
-  // store the same speed, turn, mirror, sound and grade; the lines it moved
-  // get their start back, the clip its elastic band. Parts that differ keep
-  // their own settings: only the hold goes.
+  // The two parts of a clip the hold split join again, by the desktop's own
+  // rule, when the tail's footage starts within a millisecond of the head's
+  // end (wherever the hold's frame was re-picked since) and both store the
+  // same speed, turn, mirror, sound and grade; the lines it moved get their
+  // start back, the clip its elastic band (under a name card's frame, the one
+  // it had). Parts that differ keep their own settings: only the hold goes.
   const head = index > 0 ? doc.timeline[index - 1] : null, tail = doc.timeline[index] || null;
-  if (head && tail && (hold.opens === tail.id || (hold.holds === head.id && ['freeze', 'pause'].includes(hold.role))) && Math.abs(head.source_end - tail.source_start) < 1e-3
-      && same(playing(head), playing(tail))) {
+  const units = [...(doc.narration || []), ...(doc.silences || [])].filter(u => u.segment_id);
+  const playsOn = head && tail && plain(head) && plain(tail) && Math.abs(head.source_end - tail.source_start) < 1e-3;
+  if (hold.card_freeze && playsOn) {       // a name card's held frame took its time from its clip's end,
+    const last = continuingPieces(doc.timeline, index).at(-1), part = doc.timeline[last];   // split again since or not
+    const cut = part.source_end, ending = endingWith(doc, last);
+    moveEnd(doc.timeline, last, cut + round3((hold.own_duration ?? hold.duration) * (part.rate ?? 1)));
+    for (const unit of ending) unit.span[1] = part.source_end;       // and from what ran to it
+  }
+  if (playsOn && splitBy(hold, head, tail) && same(playing(head), playing(tail))) {
     head.source_end = tail.source_end;
-    for (const unit of [...(doc.narration || []), ...(doc.silences || [])].filter(u => u.segment_id)) {
+    for (const unit of units) {
       if (unit.segment_id === tail.id) unit.segment_id = head.id;
       if (unit.id !== undefined && hold.lines_from && unit.id in hold.lines_from) unit.span[0] = hold.lines_from[unit.id];
     }
@@ -878,7 +931,8 @@ export function removeHold(doc, index) {
     for (const note of doc.directives || []) if (note.target_id === tail.id) note.target_id = head.id;
     doc.timeline.splice(index, 1);
     const length = head.source_end - head.source_start;
-    head.elastic = {min: round3(length), max: round3(length * 1.5)};
+    const band = hold.card_freeze ? hold.elastic : {min: round3(length), max: round3(length * 1.5)};
+    if (band) head.elastic = band;
   }
   refreshSummaryWindows(doc);
   return doc;

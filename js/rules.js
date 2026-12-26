@@ -158,7 +158,7 @@ export function soundProblem(family, item, key, value) {
 }
 
 // What the desktop's voice cleaning may be set to (none is off).
-export const CLEAN_METHODS = ['denoise', 'isolate_guarded'];
+export const CLEAN_METHODS = ['denoise', 'deepfilter_full', 'isolate_guarded'];
 
 // Why the import would refuse the caption look's `key` set to `value`, or null.
 export function lookRange(key, value) {

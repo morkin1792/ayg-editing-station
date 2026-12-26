@@ -14,7 +14,7 @@
 // all of a shot that plays: a cut that plays more of a shot moves its
 // samples, and a sample the desktop never located is named (`missing`):
 // Produce locates it (paid). Pure: no DOM.
-import {isHold, round3, roundHalfEven} from './remap.js';
+import {END_MARGIN_S, isHold, round3, roundHalfEven, shotAround} from './remap.js';
 
 const SAMPLE_S = 1.0;             // a subject sample every this many seconds of a shot...
 const COARSE = 4;                        // ...every 4th located first, the ones between where it moved
@@ -146,16 +146,13 @@ export class Framer {
   }
 
   // The stretches [[lo, hi]] (clip seconds) the desktop cuts one piece of
-  // clip `clip` into at `rate`: a followed clip split at its shot changes,
-  // each split moved onto the video's frame grid (`fps`) counted from `lo`,
-  // one within 0.2 s of the piece's ends or of the split before not made.
-  ranges(clip, lo, hi, rate, fps) {
+  // clip `clip` into: a followed clip split at its shot changes, one within
+  // 0.2 s of the piece's ends or of the split before not made.
+  ranges(clip, lo, hi) {
     if (this.mode(clip) !== 'follow') return [[lo, hi]];
-    const offset = this.clips[clip].offset, frame = rate / fps, bounds = [lo];
-    for (let cut of this.cuts.map(c => c - offset).sort((a, b) => a - b)) {
-      cut = lo + roundHalfEven((cut - lo) / frame) * frame;
+    const offset = this.clips[clip].offset, bounds = [lo];
+    for (const cut of this.cuts.map(c => c - offset).sort((a, b) => a - b))
       if (bounds[bounds.length - 1] + 0.2 < cut && cut < hi - 0.2) bounds.push(cut);
-    }
     bounds.push(hi);
     return bounds.slice(1).map((b, k) => [bounds[k], b]);
   }
@@ -180,30 +177,50 @@ export class Framer {
     return [partZoom(this.clips[clip].resolution, this.out), middle, 0.5];
   }
 
-  // [zoom, centre x, centre y] of what clip `clip` shows at clip second `t` in segment `seg`, or null when it is plainly fitted.
-  view(clip, t, seg) {
-    const plan = this.plan(clip, t, t, seg);
+  // The one of its `ranges` in which segment `seg` plays clip second `t` of
+  // clip `clip`; the frame alone for a hold, or with no segment.
+  stretch(clip, t, seg) {
+    if ((seg || {}).source_start == null) return [t, t];
+    const {offset, duration} = this.clips[clip];
+    const parts = this.ranges(clip, Math.max(Number(seg.source_start) - offset, 0), Math.min(Number(seg.source_end) - offset, duration));
+    return parts.find(([, b]) => t < b - END_MARGIN_S) || parts[parts.length - 1];
+  }
+
+  // [zoom, centre x, centre y] of what clip `clip` shows at clip second `t`
+  // in segment `seg`, or null when it is plainly fitted: the framing of the
+  // whole stretch [a, b] it plays in, as the desktop cuts it (a shot change
+  // too near a stretch's end to split it shows in the stretch's own crop).
+  view(clip, t, seg, [a, b] = this.stretch(clip, t, seg)) {
+    const plan = this.plan(clip, a, b, seg);
     return plan && [plan[0], at(plan[1], t), plan[2]];
   }
 
   // The shot around clip second t of clip `clip`, in collection seconds:
   // between the shot changes on either side, inside the clip.
   shotAt(clip, t) {
-    const {offset, duration} = this.clips[clip], at = offset + t;
-    return [Math.max(offset, ...this.cuts.filter(c => c <= at)), Math.min(offset + duration, ...this.cuts.filter(c => c > at))];
+    const {offset, duration} = this.clips[clip];
+    return shotAround(this.cuts, offset + t, offset, offset + duration);
+  }
+
+  // Clip second `t` of clip `clip`, in collection seconds, off its shot's
+  // edges: a time on a shot change is in both shots' crops and stretches,
+  // and shows the new shot.
+  inShot(clip, t) {
+    const [first, last] = this.shotAt(clip, t);
+    return Math.min(Math.max(this.clips[clip].offset + t, first + END_MARGIN_S), last - END_MARGIN_S);
   }
 
   // The window path [[clip second, centre]] through the shot stretch that
   // [a, b] plays in: the editor's crop of the shot, else (with `locate`) the
   // located subject's; null when the subject cannot be followed in most of it.
   path(clip, a, b, locate = true) {
-    const {offset, duration} = this.clips[clip], mid = offset + (a + b) / 2;
+    const {offset} = this.clips[clip], [first, last] = this.shotAt(clip, (a + b) / 2);
+    const mid = this.inShot(clip, (a + b) / 2);
     const override = this.fixed.find(f => f.source_start - 1e-3 <= mid && mid <= f.source_end + 1e-3);
     if (override) return [[a, override.centre]];
     if (!locate) return null;
     let [lo, hi] = this.played.find(([s, e]) => s - 1e-3 <= mid && mid <= e + 1e-3) || [offset + a, offset + b];
-    lo = Math.max(lo, offset, ...this.cuts.filter(c => c <= mid)) - offset;
-    hi = Math.min(hi, offset + duration, ...this.cuts.filter(c => c > mid)) - offset;
+    [lo, hi] = [Math.max(lo, first) - offset, Math.min(hi, last) - offset];
     const key = `${clip}|${round3(lo)}|${round3(hi)}`;
     if (!this.paths.has(key)) {
       const before = this.missing.size;

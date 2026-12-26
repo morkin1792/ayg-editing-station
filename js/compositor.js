@@ -158,12 +158,16 @@ export class Compositor {
   }
 
   // Where the clip piece `seg` follows its subject at collection second
-  // `source`: {clip, second} (the collection's clip and the second in it), or
-  // null when the clip is turned a quarter (fitted, never followed) or is not followed.
+  // `source`: {clip, second} (the collection's clip and a second in it of the
+  // shot whose crop shows there: the middle of the stretch, as the framer
+  // tells it), or null when the clip is turned a quarter (fitted, never
+  // followed) or is not followed.
   followedAt(seg, source) {
     if (Number(seg.rotate || 0) % 180 === 90) return null;
     const clips = this.job.footage.clips, clip = clipIndex(clips, source);
-    return this.framer.mode(clip) === 'follow' ? {clip, second: source - clips[clip].offset} : null;
+    if (this.framer.mode(clip) !== 'follow') return null;
+    const [a, b] = this.framer.stretch(clip, source - clips[clip].offset, seg);
+    return {clip, second: (a + b) / 2};
   }
 
   // The crop `crop` ({start, end, centre}: a shot's collection seconds and a
@@ -322,7 +326,7 @@ export class Compositor {
     // The picture shows only the cues on screen; the height is searched for those not at their look's own.
     cues = this.cues = cues.filter(cue => onScreen(doc, cue));
     this.captionSlots = lineSlots(doc.metadata.subtitle_lines, cues);
-    this.scenes = speechLook(this.style.captions).bars ? sceneSpans(doc, this.remap, cues) : [];
+    this.scenes = speechLook(this.style.captions).bars ? sceneSpans(doc, this.remap, cues, this.data.cuts || [], this.fps) : [];
     const rows = doc.metadata.subtitle_lines.length;
     const placed = cues.filter(cue => !ownHeight(this.style.captions, cue));
     this.bottom = doc.caption_height.auto ? captionBottom(placed, this.zoomed, this.style.captions, rows, this.H) : doc.caption_height.bottom;
@@ -537,13 +541,13 @@ export class Compositor {
       out.push({kind: 'label', id: null, box: placed(card), hit: () => ({box: placed(card)()}),
                 draw: () => this.drawCard(card, fadeAt(tf, round3(card.start), LABEL_FADE_S, STILL_FPS))});
     // The speech look's bars, for the whole scene, under its captions.
-    const scene = this.scenes.find(([start, end]) => start <= t && t < end);
+    const scene = this.scenes.find(([start, end]) => start <= tf && tf < end);
     if (scene) out.push({kind: 'bars', id: null, box: () => [0, 0, W, H], draw: () => {
       const [top, low] = speechLook(this.style.captions).bars.map(share => Math.round(H * share));
       this.ctx.save();
       // A cut takes the bars with it; they fade only where the picture plays on.
-      this.ctx.globalAlpha = Math.max(0, Math.min(1, scene[2] ? (t - scene[0]) / BARS_FADE_S : 1,
-                                                  scene[3] ? (scene[1] - t) / BARS_FADE_S : 1));
+      this.ctx.globalAlpha = Math.max(0, Math.min(1, scene[2] ? (tf - scene[0]) / BARS_FADE_S : 1,
+                                                  scene[3] ? (scene[1] - tf) / BARS_FADE_S : 1));
       this.ctx.fillStyle = '#000000';
       this.ctx.fillRect(0, 0, W, top);
       this.ctx.fillRect(0, H - low, W, low);
@@ -704,7 +708,7 @@ export class Compositor {
       if (seg.mirror) ctx.scale(-1, 1);
       ctx.rotate(rotate * Math.PI / 180);
       ctx.translate(-W / 2, -H / 2);
-      const view = this.framer.view(index, framedAt(piece, video.currentTime), this.placedBy(seg));
+      const view = this.framer.view(index, framedAt(piece, video.currentTime), this.placedBy(seg), [piece.local, piece.end]);
       if (view === null) this.fit(ctx, video, source, clip.resolution, true);
       else {
         // The part of the picture shown (shares of it) over the part of the frame it covers (the desktop's whole

@@ -1,6 +1,6 @@
 // Which source frame each output frame of the final shows: one entry per
 // output frame j, from the desktop's pieces and the clips' real frame times.
-import {boomerangTime, desktopPieces, isHold, round3} from './remap.js';
+import {desktopPieces, isHold, swingTime} from './remap.js';
 import {frameAt, holdFrame, pieceFrames, secondsOf} from './framepick.js';
 
 export function finalFrames(remap, clips, fps, framer, ptsOf) {
@@ -8,11 +8,9 @@ export function finalFrames(remap, clips, fps, framer, ptsOf) {
   for (const piece of desktopPieces(remap, clips, fps, framer)) {
     const clip = clips.indexOf(piece.clip), pts = ptsOf(clip), count = piece.to - piece.from;
     let indices;
-    if (isHold(piece.seg) && piece.seg.motion === 'boomerang')
-      indices = Array.from({length: count}, (_, slot) =>
-        frameAt(pts, boomerangTime(round3(piece.local), Number(piece.seg.duration), piece.clip.duration, (slot + 0.5) / fps)));
+    if (piece.swing) indices = Array.from({length: count}, (_, slot) => frameAt(pts, swingTime(piece, slot, fps)));
     else if (isHold(piece.seg)) indices = new Array(count).fill(holdFrame(pts, piece.local));
-    else indices = pieceFrames(pts, piece.local, piece.rate, fps, count, clip);
+    else indices = pieceFrames(pts, piece.local, piece.end, piece.rate, fps, count, clip);
     indices.forEach((index, slot) => out.push({j: piece.from + slot, clip, index, at: secondsOf(pts, index), piece}));
   }
   return out;

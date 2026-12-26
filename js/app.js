@@ -27,7 +27,7 @@ import {replanMusic} from './music.js';
 import {count, notDrawn, pendingLine, pendingWork, producedMixHeard, producesFirst, renderBlockers, soundChip, soundSentences} from './pending.js';
 import {anchorOutputTimes, itemDuration, soundPlacements} from './placements.js';
 import {LABEL_TOP, manualSpans, seriesWords} from './labels.js';
-import {isHold, round3, same} from './remap.js';
+import {isHold, round3, same, shotAround} from './remap.js';
 import {FrameGrabber} from './frames.js';
 import {hookKind, hookProblems, teaserCount} from './hook.js';
 import {fixRefusal, fixText, pauseBlocked, templateOf, typedRefusal} from './rules.js';
@@ -299,7 +299,7 @@ function setBase(key, value) {
 
 function setClean(method) {
   return edit(method === null ? 'Voices as filmed: no cleaning at Produce'
-    : `Voices cleaned at Produce (${method === 'denoise' ? 'free, on this machine' : 'a paid isolation per minute of footage'})`,
+    : `Voices cleaned at Produce (${method === 'isolate_guarded' ? 'a paid isolation per minute of footage' : 'free, on this machine'})`,
   soundEdit(soundedit.setClean, method));
 }
 
@@ -490,8 +490,10 @@ panels.push({refresh: () => inspector.show(inspectorModel())});
 // footage second `at` and whether the crop is the editor's.
 function cropModel(index, seg) {
   const remap = compositor.remap;
-  const at = remap.segmentAt(player.time)[0] === index ? remap.outputToSource(player.time) : Number(seg.source_start);
-  if (!compositor.followedAt(seg, at)) return null;
+  const source = remap.segmentAt(player.time)[0] === index ? remap.outputToSource(player.time) : Number(seg.source_start);
+  const followed = compositor.followedAt(seg, source);
+  if (!followed) return null;
+  const at = compositor.framer.inShot(followed.clip, followed.second);
   return {at, yours: (state.doc.reframe || []).some(crop => crop.source_start - 1e-3 <= at && at <= crop.source_end + 1e-3)};
 }
 
@@ -1044,6 +1046,9 @@ function thumbnail(t) {
   return null;
 }
 
+// The sharpest frame of [lo, hi] in the shot on screen at second `at`: one past a cut is another picture.
+const sharpestAt = (at, lo, hi) => grabber.sharpest(...shotAround(state.data.cuts || [], at, lo, hi), state.job.footage.fps);
+
 // A hold of the clip's last frame: the sharpest of its last half second.
 // The pick takes a moment and other keys work meanwhile, so the clip is
 // found again by its id afterwards (its index may have moved).
@@ -1051,7 +1056,7 @@ function holdAfter(index, seconds) {
   const seg = state.doc.timeline[index];
   say('Picking the sharpest frame…');
   track(async () => {
-    const at = await grabber.sharpest(Math.max(seg.source_start, seg.source_end - 0.5), seg.source_end, state.job.footage.fps);
+    const at = await sharpestAt(seg.source_end - 0.5 / state.job.footage.fps, Math.max(seg.source_start, seg.source_end - 0.5), seg.source_end);
     const now = clipIndex(seg.id);
     if (now < 0 || state.doc.timeline[now].source_end !== seg.source_end)
       return say('The clip changed while its frame was picked: add the hold again.', true);
@@ -1067,7 +1072,7 @@ function sharpen(index) {
   const hi = Math.min(clip ? clip.source_end : state.job.footage.duration, hold.freeze_at + 0.5);
   say('Picking the sharpest frame…');
   track(async () => {
-    const at = await grabber.sharpest(lo, hi, state.job.footage.fps);
+    const at = await sharpestAt(hold.freeze_at + 0.5 / state.job.footage.fps, lo, hi);
     const now = clipIndex(hold.id);
     if (now < 0) return say('The hold went while its frame was picked.', true);
     edit('Hold frame picked again', doc => edits.setHold(doc, now, {freeze_at: at}));

@@ -15,14 +15,18 @@ const BLOCK_S = 0.02;                       // the window the ear integrates ove
 const has = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
 
 // Seconds from a file's start to its loudest moment, where the sound hits:
-// the middle of the first loudest 20 ms block of the first channel's
-// `samples`. A silent file counts as its first block.
-export function peakOffset(samples, rate) {
-  const step = Math.max(1, Math.floor(rate * BLOCK_S));
+// the middle of the first loudest 20 ms block of its `channels`, each
+// sample the louder channel's. A silent file counts as its first block.
+export function peakOffset(channels, rate) {
+  const step = Math.max(1, Math.floor(rate * BLOCK_S)), count = channels[0].length;
   let loudest = 0, best = -1;
-  for (let at = 0, block = 0; at < samples.length; at += step, block++) {
+  for (let at = 0, block = 0; at < count; at += step, block++) {
     let sum = 0;
-    for (let i = at; i < Math.min(at + step, samples.length); i++) sum += samples[i] * samples[i];
+    for (let i = at; i < Math.min(at + step, count); i++) {
+      let level = 0;
+      for (const samples of channels) level = Math.max(level, Math.abs(samples[i]));
+      sum += level * level;
+    }
     if (sum / step > best) { best = sum / step; loudest = block; }
   }
   return best < 0 ? 0 : round3((loudest * step + step / 2) / rate);

@@ -8,7 +8,7 @@
 // line's word timings, leaving before a held frame. The footage words are the transcript's,
 // fixes applied, then prepared as the desktop prepares them (`captionWords`).
 // Pure: no DOM.
-import {TimeRemap, isHold, round3, same} from './remap.js';
+import {TimeRemap, isHold, pictureEdge, round3, same} from './remap.js';
 import {isCharBased, languageCode, sameLanguage, tokenize} from './language.js';
 import {playedLength, voiceOffset} from './placements.js';
 import {OPENERS, cleanViewerText, joinWords, scriptOf, trimmed} from './viewertext.js';
@@ -119,7 +119,7 @@ function scriptRuns(words) {
 // shown `whole`, it keeps no word timings.
 function chunk(style, words, meta, whole = false) {
   const texts = words.map(w => w.text);
-  return {style, start: words[0].start, end: words[words.length - 1].end, until: null,
+  return {style, start: words[0].start, end: words[words.length - 1].end, until: null, scene_end: null,
           text: joinWords(texts, speakerLanguage(style, texts.join(''), meta)),
           words: whole ? null : words.map(w => ({text: w.text, start: w.start, end: w.end}))};
 }
@@ -141,26 +141,31 @@ export function voiceSpans(unit) {
   return spans;
 }
 
+// The cues of the footage's own speech. One that runs to its clip's end also has the time the picture changes there
+// (`scene_end`, `pictureEdge`): shown still it leaves then, not on the next picture's first frame.
 function creatorChunks(doc, words, perCue) {
   if (doc.metadata.footage_speech === 'reactions' || !words.length) return [];
   const remap = new TimeRemap(doc.timeline), narrated = playing(doc).flatMap(voiceSpans), chunks = [];
   doc.timeline.forEach((seg, index) => {
     if (isHold(seg) || seg.picture_only || seg.role === 'recap') return;
     const s0 = Number(seg.source_start), s1 = Number(seg.source_end), rate = Number(seg.rate ?? 1);
-    const base = remap.segmentOutputRange(index)[0];
+    const [base, end] = remap.segmentOutputRange(index), first = chunks.length;
     const timed = readable(words.filter(w => s0 <= w.start && w.start < s1).map(w => ({
       ...w, start: base + (w.start - s0) / rate, end: base + (Math.min(w.end, s1) - s0) / rate})))
       .filter(w => !within(w.start + (w.end - w.start) / 2, narrated));
-    // Words of one line of a subtitle track (`captionWords`) are one cue, shown whole; the others are cut as heard words.
+    // Words of one line of a subtitle track (`captionWords`) are one cue, shown whole; the others are cut as heard words,
+    // a cue never holding two voices.
     for (let a = 0, b = 1; a < timed.length; a = b++) {
-      const line = timed[a].line ?? null;
-      while (b < timed.length && (timed[b].line ?? null) === line) b++;
+      const line = timed[a].line ?? null, voice = timed[a].voice ?? null;
+      while (b < timed.length && (timed[b].line ?? null) === line && (timed[b].voice ?? null) === voice) b++;
       const said = timed.slice(a, b);
       if (line !== null) {
         if (said[said.length - 1].end - said[0].start >= SHORTEST_LINE_S) chunks.push(chunk('Creator', said, doc.metadata, true));
       }
       else for (const run of scriptRuns(said)) for (const cue of cuesOf(run, perCue)) chunks.push(chunk('Creator', cue, doc.metadata));
     }
+    const edge = pictureEdge(end, doc.metadata.fps);
+    for (const cue of chunks.slice(first)) if (cue.end > edge) cue.scene_end = edge;
   });
   return chunks;
 }
@@ -294,16 +299,17 @@ function rowsOf(cue, entry, lines, meta) {
 // (`translations`, the desktop's dict by `translationKey`). A cue whose
 // entry lacks any of `languages` (the project's caption languages: the
 // burned lines and the .srt ones, the desktop's own test) is `untranslated`:
-// Produce translates the list again.
+// Produce translates the list again. With none to translate into, the entry
+// may still hold what is heard under the cue.
 // `fixes` (the document's `caption_edits.translations`: cue text -> language
 // -> line) stand in for a cached line, only one the entry has (the desktop's
 // `edited_texts`).
 export async function attachRows(chunks, translations, meta, languages, fixes = {}) {
   const lines = meta.subtitle_lines;
-  const keys = await Promise.all(chunks.map(cue => languages.length ? translationKey(cue.text) : null));
+  const keys = await Promise.all(chunks.map(cue => translationKey(cue.text)));
   return chunks.map((cue, i) => {
-    const cached = keys[i] === null ? null : translations[keys[i]];
-    const known = keys[i] === null || !!(cached && languages.every(language => typeof cached[language] === 'string'));
+    const cached = translations[keys[i]] ?? null;
+    const known = languages.every(language => typeof cached?.[language] === 'string');
     const entry = cached && {...cached, ...Object.fromEntries(Object.entries(fixes[cue.text] || {}).filter(([language]) => language in cached))};
     return {...cue, untranslated: !known, rows: rowsOf(cue, known ? entry : undefined, lines, meta)};
   });
@@ -357,7 +363,8 @@ export const applyFixes = (transcript, fixes) => ({...transcript, words: replace
 // an aside left out), each token cleaned as a subtitle reads it (a token
 // that cleans to nothing is gone), with its writing system and whether it
 // has a letter or a digit. Collection seconds. A word read from a subtitle
-// track keeps the line of the track it is in (`line`, that line's start).
+// track keeps the line of the track it is in (`line`, that line's start), a
+// heard one the voice it was heard in (`voice`, where two or more were told apart).
 export function captionWords(transcript) {
   const asides = transcript.asides || [];
   const out = [];
@@ -367,7 +374,7 @@ export function captionWords(transcript) {
     const text = cleanSubtitleText(w.word);
     if (w.start == null || !text) continue;
     out.push({text, start: w.start, end: w.end, script: scriptOf(text), alnum: /[\p{L}\p{N}]/u.test(text),
-              line: w.line ?? null});
+              line: w.line ?? null, voice: w.voice ?? null});
   }
   return out;
 }
@@ -376,11 +383,12 @@ export function captionWords(transcript) {
 export const returnCues = cues => cues.map(cue => ({start: round3(cue.start), end: round3(cue.end), text: cue.text}));
 
 // Whether the page's cues are the exported ones (the desktop's): the same
-// texts, starts and ends within 5 ms, the same rows.
+// texts, starts and ends within 5 ms, the same rows (a `pending` one is not
+// in the export: the desktop burned nothing there).
 export function sameCues(exported, cues) {
   return exported.length === cues.length && exported.every((cue, i) => {
     const ours = cues[i];
     return cue.text === ours.text && Math.abs(cue.start - ours.start) < 0.005 && Math.abs(cue.end - ours.end) < 0.005
-      && same(cue.rows, ours.rows.map(({position, text, original}) => ({position, text, original})));
+      && same(cue.rows, ours.rows.filter(row => !row.pending).map(({position, text, original}) => ({position, text, original})));
   });
 }

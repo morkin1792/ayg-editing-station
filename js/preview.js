@@ -278,13 +278,13 @@ export class Preview {
     const [index, seg] = compositor.remap.segmentAt(t), clips = compositor.job.footage.clips;
     if (index !== sel.index || isHold(seg)) return;
     if (seg.at) return this.dragPoint(event, index, seg);
-    const followed = compositor.followedAt(seg, compositor.remap.outputToSource(t));
+    const source = compositor.remap.outputToSource(t), followed = compositor.followedAt(seg, source);
     if (!followed) return;
     const {clip, second} = followed;
     event.preventDefault();
     this.canvas.focus();
     const [start, end] = compositor.framer.shotAt(clip, second), [W, H] = [compositor.W, compositor.H];
-    const [zoom, from] = compositor.framer.view(clip, second, seg);
+    const [zoom, from] = compositor.viewAt(seg, source);
     const [[x0, , x1]] = viewFrame(clips[clip].resolution, [W, H], zoom, 0.5, 0.5), window = x1 - x0;
     const startX = this.at(event)[0];
     let centre = from, moved = false;

@@ -279,7 +279,7 @@ function hookHtml({kind, title, problems}) {
 function holdHtml({seg}) {
   return `<h3>Hold</h3>
     <p class="fine">The frame at ${clock(seg.freeze_at, 2)} of the footage${seg.motion === 'boomerang'
-      ? ', played back and forth by the desktop (drawn still here)' : ''}${seg.card_freeze
+      ? ', played back and forth inside its shot' : ''}${seg.card_freeze
       ? `, held under ${esc(seg.card_freeze.person)}'s name card in the ${esc(seg.card_freeze.look)} look (drawn by the desktop; still here), the narrator talking on` : ''}.</p>
     <label>Seconds <input id="holdDuration" type="number" min="0.2" max="10" step="0.1" value="${esc(seg.duration)}"></label>
     <div class="row"><button id="sharpBtn">Sharpest frame nearby</button> <button id="removeHoldBtn">Remove the hold</button></div>`;
@@ -511,6 +511,7 @@ function soundHtml({original, duckDefault, clean, runs, levels}) {
     <label>Level everywhere <input id="baseDb" type="number" min="${baseLo}" max="${baseHi}" step="1" value="${esc(original.base_db ?? 0)}"> dB</label>
     <label>Dip under the narration <input id="duckDb" type="number" min="${duckLo}" max="${duckHi}" step="1" value="${esc(original.duck_db ?? duckDefault)}"> dB</label>
     <label>Cleaned voices <select id="cleanVoices">${options([['', 'Off: the voices as filmed'], ['denoise', 'Denoise (free, on this machine)'],
+      ['deepfilter_full', 'Strong denoise (free; erases quiet or distant voices)'],
       ['isolate_guarded', 'Isolate the voices (paid per minute at Produce)']], clean)}</select></label>
     <p class="fine">What Produce redoes and how this page's sound differs from the video are named in the two chips by the transport.</p>
     ${levels && levels.master_i != null ? `<p class="fine">Footage ${esc(Number(levels.master_i).toFixed(1))} LUFS, levelled up ${esc(Number(levels.lift_db).toFixed(1))} dB (measured at Produce).</p>` : ''}`;

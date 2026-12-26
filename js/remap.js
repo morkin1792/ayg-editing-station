@@ -26,6 +26,10 @@ export function roundTo(x, digits) {
 // Seconds as the desktop stores them.
 export const round3 = x => roundTo(x, 3);
 
+// Where the subtitle file puts a change of picture at output second t: half a
+// frame before the output frame it rounds to, the one the picture changes on.
+export const pictureEdge = (t, fps) => (roundHalfEven(t * fps) - 0.5) / fps;
+
 // A held frame, not footage that plays.
 export const isHold = seg => 'freeze_at' in seg;
 
@@ -130,31 +134,61 @@ export class TimeRemap {
 // first frame), as the desktop resolves it.
 export const clipIndex = (clips, s) => Math.max(0, clips.findLastIndex(c => c.offset <= s));
 
-const MIN_PIECE_S = 0.1;                  // a sliver a snapped edge leaves at a clip boundary is no piece
+// A frame starting less than this before a stretch's end is past it, and a
+// shot change less than this after a moment is the start of the shot the
+// moment shows (times are whole milliseconds).
+export const END_MARGIN_S = 0.0015;
+
+// The part of [lo, hi] that shows the shot on screen at second `at`: up to
+// the shot changes (`cuts`) on either side of it (END_MARGIN_S). One at `hi`
+// itself is the next stretch's: at the end the last shot shows.
+export const shotAround = (cuts, at, lo, hi) =>
+  [Math.max(lo, ...cuts.filter(c => c <= at + END_MARGIN_S && c < hi)), Math.min(hi, ...cuts.filter(c => c > at + END_MARGIN_S))];
+
+export const MIN_PIECE_S = 0.1;           // a sliver a snapped edge leaves at a clip boundary is no piece
+const SWING_MIN_S = 0.3;                 // a back-and-forth hold with less of its shot to swing over is a stutter: held still
+
+// How many seconds a back-and-forth hold at collection second `at` of `clip`
+// may swing over without showing another shot (`cuts`): below zero, that far
+// back; above zero, that far ahead, where the shot starts with the clip and
+// there is too little to go back over; 0, too little: a still, as the desktop
+// holds it.
+function swingRoom(cuts, at, clip) {
+  const start = clip.offset, end = clip.offset + clip.duration;
+  at = Math.min(at, end);
+  const [first, last] = shotAround(cuts, at, start, end);
+  const back = at - first - END_MARGIN_S, ahead = last - at - END_MARGIN_S;
+  if (back >= SWING_MIN_S) return -back;
+  return first - start <= END_MARGIN_S && ahead >= SWING_MIN_S ? ahead : 0;
+}
 
 // The desktop's pieces of `remap`'s timeline over the collection's `clips`
 // ([{offset, duration}]) at `fps`, as it cuts them: one per hold, one per
 // clip a stretch crosses (a sliver under MIN_PIECE_S dropped unless it is
 // all there is), split at the shot changes where `framer` (reframe.js's
 // Framer) follows the clip (never a clip turned a quarter: it is shown
-// whole); each {seg, clip, local, end, rate, from, to} with its clip-local
-// start and end and its output frames [from, to): whole frames on the output clock, from
+// whole); each {seg, clip, local, end, rate, swing, from, to} with its clip-local
+// start and end, how far a back-and-forth hold swings (`swingRoom`; 0: none)
+// and its output frames [from, to): whole frames on the output clock, from
 // where its exact start rounds to where its exact end does (halves to even,
-// as Python rounds, on the same sums). Worked out once per remap.
+// as Python rounds, on the same sums); a stretch with no frame of its own is
+// no piece. Worked out once per remap.
 const piecesOf = new WeakMap();
 export function desktopPieces(remap, clips, fps, framer) {
   const kept = piecesOf.get(remap);
   if (kept && kept.clips === clips && kept.fps === fps && kept.framer === framer) return kept.list;
   const list = [];
   let clock = 0;
-  const add = (seg, clip, local, end, rate, length) => {
-    list.push({seg, clip, local, end, rate, from: roundHalfEven(clock * fps), to: roundHalfEven((clock + length) * fps)});
+  const add = (seg, clip, local, end, rate, length, swing = 0) => {
+    const from = roundHalfEven(clock * fps), to = roundHalfEven((clock + length) * fps);
+    if (to > from) list.push({seg, clip, local, end, rate, swing, from, to});
     clock += length;
   };
   for (const seg of remap.segments) {
     if (isHold(seg)) {
       const at = Number(seg.freeze_at), clip = clips[clipIndex(clips, at)], local = Math.min(at - clip.offset, clip.duration);
-      add(seg, clip, local, local, 1, Number(seg.duration));
+      add(seg, clip, local, local, 1, Number(seg.duration),
+        seg.motion === 'boomerang' ? swingRoom(framer ? framer.cuts : [], at, clip) : 0);
       continue;
     }
     const rate = Number(seg.rate ?? 1), start = Number(seg.source_start), end = Number(seg.source_end);
@@ -163,7 +197,7 @@ export function desktopPieces(remap, clips, fps, framer) {
     const whole = parts.filter(([, lo, hi]) => hi - lo >= MIN_PIECE_S);
     const turned = Number(seg.rotate || 0) % 180 === 90;
     for (const [clip, lo, hi] of whole.length ? whole : [parts.reduce((a, b) => b[2] - b[1] > a[2] - a[1] ? b : a)])
-      for (const [a, b] of framer && !turned ? framer.ranges(clips.indexOf(clip), lo, hi, rate, fps) : [[lo, hi]])
+      for (const [a, b] of framer && !turned ? framer.ranges(clips.indexOf(clip), lo, hi) : [[lo, hi]])
         add(seg, clip, a, b, rate, (b - a) / rate);
   }
   piecesOf.set(remap, {clips, fps, framer, list});
@@ -186,27 +220,29 @@ export function desktopPiece(remap, t, clips, fps, framer = null) {
 // clip-local start in whole milliseconds, which keeps the first frame at or
 // after it; a hold shows that frame. A piece at rate r retimes its frames
 // from its first one by 1/r, and the frame rate filter fills output frame j
-// with the last of them whose retimed time rounds to j or before. A
+// with the last of them whose retimed time rounds to j or before, held on
+// the last one before the stretch's end (a hold ends where it starts). A
 // back-and-forth hold shows its swing at the middle of each of its own
 // frames (the middle of the source frame the swing's legs play there).
 export function desktopFrameTime(remap, t, clips, fps, framer = null) {
-  const [{seg, clip, local, rate}, slot] = desktopPiece(remap, t, clips, fps, framer), at = round3(local);
-  const first = Math.ceil(at * fps - 1e-6);
-  if (isHold(seg) && seg.motion === 'boomerang')
-    return clip.offset + boomerangTime(at, Number(seg.duration), clip.duration, (slot + 0.5) / fps);
-  return clip.offset + (first + (isHold(seg) ? 0 : Math.ceil(rate * (slot + 0.5) - 1e-9) - 1) + 0.25) / fps;
+  const [piece, slot] = desktopPiece(remap, t, clips, fps, framer), {clip, local, end, rate} = piece;
+  if (piece.swing) return clip.offset + swingTime(piece, slot, fps);
+  const first = Math.ceil(round3(local) * fps - 1e-6), last = Math.max(first, Math.ceil((end - END_MARGIN_S) * fps - 1e-6) - 1);
+  return clip.offset + (Math.min(last, first + Math.ceil(rate * (slot + 0.5) - 1e-9) - 1) + 0.25) / fps;
 }
 
-const SWING_MIN_S = 0.3;                 // a back-and-forth hold swings at least this far
+// The clip second frame `slot` of a back-and-forth hold's `piece` shows: the
+// swing at the frame's middle, over the piece's whole frames (the hold's own
+// length can be up to half a frame more or less, and turned elsewhere).
+export const swingTime = ({local, swing, from, to}, slot, fps) => boomerangTime(local, (to - from) / fps, swing, (slot + 0.5) / fps);
 
 // The clip second a back-and-forth hold of `hold` seconds at clip second
 // `at` shows `u` seconds in: legs of one length played back and forth,
-// ending on `at` (back from it first, or forward first near the clip's
-// start), as the desktop renders it.
-export function boomerangTime(at, hold, clipDuration, u) {
-  const backFirst = at >= SWING_MIN_S;
-  const room = backFirst ? at : Math.max(SWING_MIN_S, clipDuration - at);
-  const legs = 2 * Math.ceil(hold / (2 * Math.min(hold / 2, room)));
+// ending on `at`, back from it first or forward first, as far as `room` says
+// (`swingRoom`), as the desktop renders it.
+export function boomerangTime(at, hold, room, u) {
+  const backFirst = room < 0;
+  const legs = 2 * Math.ceil(hold / (2 * Math.min(hold / 2, Math.abs(room))));
   const swing = hold / legs, lo = backFirst ? at - swing : at;
   const leg = Math.min(legs - 1, Math.max(0, Math.floor(u / swing))), into = u - leg * swing;
   return (leg % 2 === 0) === backFirst ? lo + swing - into : lo + into;
