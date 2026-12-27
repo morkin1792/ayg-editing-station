@@ -767,17 +767,11 @@ export class Compositor {
     return withVignette(steps && this.looks.drawable(steps) ? steps : [], this.job.rules.vignette);
   }
 
-  // The push-in at output second t as the desktop's zoompan crops it at
-  // that frame: [zoom, x, y, w, h], the window w by h from (x, y) in whole
-  // frame pixels (push.js); null when nothing pushes in. The preview draws
-  // the same window at its own scale. A drawn highlight anywhere in the
-  // video makes the desktop's whole stream RGB before its push-in (its
-  // drawing is laid over the frames), and there the window's corner is not
-  // made even.
+  // The push-in at the frame of output second t: [zoom, x, y, w, h], the
+  // window w by h from (x, y) in frame pixels (push.js); null when nothing
+  // pushes in. The preview draws the same window at its own scale.
   push(t) {
-    if (!this.pushes.length) return null;
-    const even = !this.placements.some(p => p.kind === 'highlight');
-    return pushAt(this.pushes, this.frame(t) / this.fps, this.fps, [this.W, this.H], even);
+    return this.pushes.length ? pushAt(this.pushes, this.frame(t) / this.fps, this.fps, [this.W, this.H]) : null;
   }
 
   // [id, characters] of each text whose characters no font of the project

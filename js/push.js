@@ -76,7 +76,7 @@ function zoomAt(plan, t) {
 // The zoomed window's top-left (shares), kept inside the frame: the face
 // centred across and lifted to FACE_Y (held where it is when higher). The
 // desktop states this placement twice, as here: in shares for where the
-// faces sit, and in whole pixels for its crop (`pushAt` follows that one).
+// faces sit, and in pixels for its picture (`pushAt` follows that one).
 function pushWindow(z, cx, cy) {
   return [Math.min(Math.max(cx - 0.5 / z, 0), 1 - 1 / z), Math.min(Math.max(cy - Math.min(cy, FACE_Y) / z, 0), 1 - 1 / z)];
 }
@@ -111,26 +111,16 @@ function piecewise(points, t) {
   return t < written(points[mid][0], 3) ? piecewise(points.slice(0, mid + 1), t) : piecewise(points.slice(mid), t);
 }
 
-// The push-in at output second t as the desktop's zoompan crops a W x H
-// frame at that frame: [zoom, x, y, w, h] in whole pixels, the window then
-// scaled to the whole frame. The zoom is held to 1 to 10; the window's
-// size is the frame's over the zoom cut down to whole pixels; its
-// top-left, the face centred across and lifted by the zoompan's own lift
-// line (between two stretches it runs from one stretch's lift to the
-// next's, as the centre does), kept inside the frame, cut down to whole
-// pixels and then, with `even`, to even ones: the zoompan crops the
-// picture's colour with it, stored per two by two pixels unless a drawn
-// mark under the push-in turned the frames RGB or 4:4:4 first (no
-// chroma subsampling).
-export function pushAt(plan, t, fps, [W, H], even) {
-  const [line, cx, cy, lift] = pushFrame(plan, t, fps), z = Math.min(Math.max(line, 1), 10);
-  const w = Math.trunc(W * (1 / z)), h = Math.trunc(H * (1 / z)), mask = even ? ~1 : ~0;
-  const corner = (at, size, inside) =>
-    Math.trunc(Math.min(Math.max(Math.min(Math.max(at, 0), size - size / z), 0), Math.max(size - inside, 0))) & mask;
-  return [z, corner(cx * W - W / z / 2, W, w), corner(cy * H - lift * H / z, H, h), w, h];
+// The push-in's window on a W x H frame at output second t: [zoom, x, y, w,
+// h], shown scaled to the whole frame. In fractions of a pixel, as the
+// desktop's: a window cut to whole pixels moved across on one frame and
+// down on the next, and the picture shook.
+export function pushAt(plan, t, fps, [W, H]) {
+  const [z, cx, cy, lift] = pushFrame(plan, t, fps), w = W / z, h = H / z;
+  return [z, Math.min(Math.max(cx * W - w / 2, 0), W - w), Math.min(Math.max(cy * H - lift * h, 0), H - h), w, h];
 }
 
-// [zoom, cx, cy, lift] the desktop's zoompan uses at output second t: each
+// [zoom, cx, cy, lift] the desktop's push-in uses at output second t: each
 // stretch ramps from its start to its last frame, and a big cut starts the
 // next stretch fresh. The window drawn is (cx * W - W / zoom / 2, cy * H -
 // lift * H / zoom), kept inside the frame, W / zoom by H / zoom.
