@@ -1084,8 +1084,10 @@ function classicStep(plan, step, fonts, W, H) {
   if (kept && kept.step === step) return kept.drawing;
   const {look} = plan, {size, haloW} = look, measuring = new OffscreenCanvas(1, 1).getContext('2d');
   measuring.font = fontString(look.font, size);
-  const boxes = step.lines.map((line, i) => {
-    const [l, t, r, b] = wordBox(measuring, line), x = Math.trunc(step.xs[i]), y = step.ys[i];
+  // The whole text's size from the first word: its box never grows.
+  const whole = plan.steps[plan.steps.length - 1];
+  const boxes = whole.lines.map((line, i) => {
+    const [l, t, r, b] = wordBox(measuring, line), x = Math.trunc(whole.xs[i]), y = whole.ys[i];
     return [x + l - haloW, y + t - haloW, x + r + haloW, y + b + haloW];
   });
   const ink = [Math.min(...boxes.map(b => b[0])), Math.min(...boxes.map(b => b[1])),
